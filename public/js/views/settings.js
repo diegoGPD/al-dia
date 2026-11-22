@@ -231,7 +231,9 @@
         ${group('Recurring costs', 'recurring', cats.recurring, c =>
           c.benchmark_tag ? `Counts as ${c.benchmark_tag} for benchmarks` : '')}
         ${group('Money accounts', 'accounts', cats.accounts, c =>
-          `Opening balance: ${money(c.opening_balance || 0)}`)}
+          c.type === 'credit' ? `💳 Credit card${c.issuer ? ' · ' + esc(c.issuer) : ''} · limit ${money(c.credit_limit || 0)} · cut day ${c.cut_day} · pay by day ${c.due_day}${c.card_group ? ' · shared' : ''}`
+          : c.type === 'cashback' ? `🎁 Cashback${c.issuer ? ' · ' + esc(c.issuer) : ''}${c.cashback_rate ? ` · ${c.cashback_rate}%` : ''}${c.card_group ? ' · shared' : ''}`
+          : `Opening balance: ${money(c.opening_balance || 0)}`)}
         <div class="hint">Categories with history are archived instead of deleted, so old numbers stay right.</div>
         <div style="margin-top:12px">
           <button class="btn tiny" id="classifyOneoffs">🏷 Classify old one-off costs by their title</button>
@@ -636,7 +638,73 @@
     };
   });
 
+  // Money accounts have three types; credit and cashback may be shared by
+  // several sucursales (one row each, same limit / balance).
+  async function accountDialog(id) {
+    const cats = await api(`/categories?${qLoc()}`);
+    const a = id ? (cats.accounts.find(c => c.id === id) || {}) : {};
+    const type = a.type || 'debit';
+    const others = state.me.locations.filter(l => l.id !== state.locationId);
+    modal(`
+      <h3>${id ? 'Edit account' : 'New account'}</h3>
+      <form id="accForm">
+        <label>Name<input name="name" value="${esc(a.name || '')}" required placeholder="Banorte Oro, HEB Monedero…"></label>
+        <label>Type<select name="type">
+          <option value="debit" ${type === 'debit' ? 'selected' : ''}>Cash / bank (debit)</option>
+          <option value="credit" ${type === 'credit' ? 'selected' : ''}>Credit card</option>
+          <option value="cashback" ${type === 'cashback' ? 'selected' : ''}>Cashback (monedero)</option></select></label>
+        <div class="t-debit">
+          <label>Opening balance <span class="hint">(what's in it right now)</span>
+            <input type="number" step="any" name="opening_debit" value="${type === 'debit' ? a.opening_balance ?? 0 : 0}"></label></div>
+        <div class="t-credit">
+          <label>Bank<input name="issuer_credit" value="${esc(type === 'credit' ? a.issuer || '' : '')}" placeholder="Banorte"></label>
+          <label>Credit limit<input type="number" step="any" min="0" name="credit_limit" value="${a.credit_limit ?? ''}"></label>
+          <div class="row2">
+            <label>Cut day (día de corte)<input type="number" min="1" max="31" name="cut_day" value="${a.cut_day ?? ''}"></label>
+            <label>Pay-by day (día de pago)<input type="number" min="1" max="31" name="due_day" value="${a.due_day ?? ''}"></label></div>
+          <label>Balance used right now <span class="hint">(what you owe today)</span>
+            <input type="number" step="any" min="0" name="opening_credit" value="${type === 'credit' ? Math.abs(a.opening_balance || 0) : 0}"></label></div>
+        <div class="t-cashback">
+          <label>Store / issuer<input name="issuer_cashback" value="${esc(type === 'cashback' ? a.issuer || '' : '')}" placeholder="HEB"></label>
+          <label>Usual cashback % <span class="hint">(optional — pre-fills "earn")</span>
+            <input type="number" step="any" min="0" max="100" name="cashback_rate" value="${a.cashback_rate ?? ''}"></label>
+          <label>Current balance<input type="number" step="any" min="0" name="opening_cashback" value="${type === 'cashback' ? a.opening_balance ?? 0 : 0}"></label></div>
+        ${!id && others.length ? `<div class="t-share">
+          <div class="hint" style="margin-top:6px">Also used in:</div>
+          ${others.map(l => `<label class="inv-toggle"><input type="checkbox" name="share" value="${l.id}">${esc(l.name)}</label>`).join('')}
+          <div class="hint">A shared card or monedero has one limit and one balance across these sucursales.</div></div>` : ''}
+        ${id && a.card_group ? '<div class="hint">Shared with other sucursales: name and terms change on all of them.</div>' : ''}
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" class="btn primary">${id ? 'Save' : 'Add'}</button>
+        </div>
+      </form>`, (wrap, close) => {
+      wrap.querySelector('[data-close]').onclick = close;
+      const sel = wrap.querySelector('[name=type]');
+      const show = () => ['debit', 'credit', 'cashback'].forEach(t =>
+        wrap.querySelector('.t-' + t).classList.toggle('hidden', sel.value !== t));
+      const share = wrap.querySelector('.t-share');
+      const showAll = () => { show(); if (share) share.classList.toggle('hidden', sel.value === 'debit'); };
+      sel.onchange = showAll; showAll();
+      wrap.querySelector('#accForm').onsubmit = async e => {
+        e.preventDefault();
+        const f = new FormData(e.target), t = f.get('type');
+        const body = { location_id: state.locationId, name: f.get('name'), type: t,
+          opening_balance: Number(f.get('opening_' + t)) || 0 };
+        if (t === 'credit') Object.assign(body, { issuer: f.get('issuer_credit'), credit_limit: f.get('credit_limit'),
+          cut_day: f.get('cut_day'), due_day: f.get('due_day') });
+        if (t === 'cashback') Object.assign(body, { issuer: f.get('issuer_cashback'), cashback_rate: f.get('cashback_rate') });
+        if (!id && t !== 'debit') body.share_location_ids = f.getAll('share').map(Number);
+        try {
+          await api(id ? `/categories/accounts/${id}?${qLoc()}` : `/categories/accounts?${qLoc()}`, { method: id ? 'PUT' : 'POST', body });
+          close(); toast(id ? 'Saved' : 'Account added'); render();
+        } catch (err) { toast(err.message, true); }
+      };
+    });
+  }
+
   function addCategory(group) {
+    if (group === 'accounts') return accountDialog(null);
     const extra = group === 'variable' ? `
       <label>How is it entered?
         <select name="entry_mode">
@@ -695,6 +763,7 @@
   }
 
   async function editCategory(group, id, currentName) {
+    if (group === 'accounts') return accountDialog(id);
     // Revenue channels get commission settings; accounts get an opening balance.
     let commissionFields = '';
     if (group === 'revenue') {

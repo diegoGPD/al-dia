@@ -99,7 +99,7 @@ const ctxOf = req => ({ locationId: req.locationId, gerenteId: req.gerente.id, u
 // They entered these totals themselves; nothing beyond that is sent back.
 function stripPrices(c) {
   return { id: c.id, fecha: c.fecha, proveedor_id: c.proveedor_id, proveedor: c.proveedor, account_id: c.account_id,
-    cuenta: c.cuenta, notas: c.notas, tiene_foto: c.tiene_foto, total: c.total,
+    cuenta: c.cuenta, notas: c.notas, tiene_foto: c.tiene_foto, total: c.total, cashback: c.cashback,
     lineas: c.lineas.map(l => ({ insumo_id: l.insumo_id, insumo: l.insumo, unidad: l.unidad, presentacion_id: l.presentacion_id,
       presentacion_nombre: l.presentacion_nombre, factor: l.factor_snapshot, cantidad: l.cantidad, total: l.total_linea })) };
 }
@@ -157,7 +157,9 @@ function publicRoutes(r) {
       categorias: inv.CATEGORIAS, unidades: inv.UNIDADES,
       insumos: inv.catalog(req.locationId),
       proveedores: db.prepare('SELECT id, nombre FROM proveedores WHERE activo = 1 ORDER BY nombre').all(),
-      cuentas: db.prepare('SELECT id, name nombre FROM accounts WHERE location_id = ? AND active = 1 ORDER BY position').all(req.locationId),
+      // Grouped by type with badges; no limits or balances on the phone.
+      cuentas: require('../money/cards').options(req.locationId, { revealAmounts: false }).accounts
+        .map(a => ({ id: a.id, nombre: a.name, type: a.type, issuer: a.issuer, rate: a.rate || null, badges: a.badges })),
       mias: ownToday(req, req.locationId)
     });
   });

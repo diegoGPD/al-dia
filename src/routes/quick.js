@@ -54,8 +54,11 @@ function quickPage(link) {
     `SELECT DISTINCT name, default_invoiced FROM variable_cost_categories
      WHERE location_id IN (${link.locations.map(() => '?').join(',')}) AND active = 1
      ORDER BY position`).all(...link.locations.map(l => l.id));
+  const cards = require('../money/cards');
   const meta = {
     locations: link.locations,
+    // Per sucursal: every account grouped by type, with badges (no balances).
+    accounts: Object.fromEntries(link.locations.map(l => [l.id, cards.options(l.id, { revealAmounts: false }).accounts])),
     categories: [...cats.map(c => ({ name: c.name, invoiced: !!c.default_invoiced })), { name: 'Otro gasto', invoiced: false }]
   };
   return `<!DOCTYPE html>
@@ -90,6 +93,14 @@ function quickPage(link) {
   #ok{position:fixed;inset:0;background:var(--g);color:#fff;display:none;align-items:center;justify-content:center;
     flex-direction:column;font-size:34px;font-weight:800;z-index:9}
   .hint{color:var(--muted);font-size:12px;text-align:center;margin-top:10px}
+  .lbl{font-weight:800;font-size:14px;margin:4px 0 6px}
+  .glbl{color:var(--muted);font-size:12px;font-weight:700;margin:2px 0 4px}
+  .bdg{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:2px 6px;margin-left:4px;background:#eef3f1;color:var(--muted)}
+  .chip.on .bdg{background:rgba(255,255,255,.25);color:#fff}
+  .bdg.best{background:#e3f4ea;color:var(--g)} .bdg.warn{background:#fff4d6;color:#8a6100} .bdg.over{background:#fde7e4;color:#c0392b}
+  .cbbox{background:#fff;border-radius:12px;padding:10px;margin-bottom:12px}
+  .cbbox input{width:100%;box-sizing:border-box;border:1.5px solid var(--line);border-radius:10px;padding:10px;font-size:16px}
+  .row2{display:flex;gap:8px;align-items:center}
   .err{color:#c0392b;font-size:14px;text-align:center;min-height:1.2em;margin-top:8px}
   .alt{display:block;text-align:center;text-decoration:none;color:var(--g);background:#fff;border:1.5px solid var(--g);
     border-radius:14px;padding:14px;font-size:16px;font-weight:800;margin-bottom:14px}
@@ -104,6 +115,7 @@ function quickPage(link) {
       `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select>` : ''}
     <div class="row"><span>Con factura</span><input type="checkbox" id="inv"></div>
     <div class="row"><span>Fecha</span><input type="date" id="date" max="${todayLocal()}" value="${todayLocal()}"></div>
+    <div id="pay"></div>
     <textarea id="note" rows="1" placeholder="Nota (opcional)"></textarea>
     <label class="photo" id="photoBtn">📷 Foto del ticket (opcional)
       <input type="file" id="photo" accept="image/*" capture="environment" hidden></label>
@@ -143,6 +155,49 @@ photoInput.onchange = () => {
 const savedLoc = localStorage.getItem('q_loc');
 const locSel = document.getElementById('loc');
 if (locSel && savedLoc && [...locSel.options].some(o => o.value === savedLoc)) locSel.value = savedLoc;
+// ---- pagado con + cashback ----
+const curLoc = () => locSel ? Number(locSel.value) : META.locations[0].id;
+const PAY = { account_id: null, cb: null };   // cb: { type, account_id, amount, percent }
+const GROUP = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', cashback: 'Monederos (cashback)' };
+const hx = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function badgeHtml(a) { return (a.badges || []).map(b => '<span class="bdg ' + b.kind + '">' + hx(b.text) + '</span>').join(''); }
+function renderPay() {
+  const accs = META.accounts[curLoc()] || [];
+  const el = document.getElementById('pay');
+  if (!accs.length) { el.innerHTML = ''; return; }
+  const chip = a => '<button type="button" class="chip' + (PAY.account_id === a.id ? ' on' : '') + '" data-pay="' + a.id + '">' + hx(a.name) + ' ' + badgeHtml(a) + '</button>';
+  let h = '<div class="lbl">Pagado con</div>';
+  for (const t of ['debit', 'credit']) {
+    const g = accs.filter(a => a.type === t);
+    if (g.length) h += '<div class="glbl">' + GROUP[t] + '</div><div class="chips">' + g.map(chip).join('') + '</div>';
+  }
+  const mon = accs.filter(a => a.type === 'cashback');
+  if (mon.length) {
+    h += '<div class="glbl">' + GROUP.cashback + '</div><div class="chips">' + mon.map(a =>
+      '<button type="button" class="chip' + (PAY.cb && PAY.cb.account_id === a.id ? ' on' : '') + '" data-cb="' + a.id + '">' + hx(a.name) + ' ' + badgeHtml(a) + '</button>').join('') + '</div>';
+    if (PAY.cb) {
+      const a = mon.find(x => x.id === PAY.cb.account_id) || {};
+      h += '<div class="cbbox"><div class="chips">' +
+        '<button type="button" class="chip' + (PAY.cb.type === 'earn' ? ' on' : '') + '" data-cbt="earn">Ganar cashback</button>' +
+        '<button type="button" class="chip' + (PAY.cb.type === 'redeem' ? ' on' : '') + '" data-cbt="redeem">Usar saldo</button></div>';
+      if (PAY.cb.type === 'earn') h += '<div class="row2"><input id="cbAmt" type="number" inputmode="decimal" step="any" placeholder="$ monto" value="' + (PAY.cb.amount || '') + '">' +
+        '<span>o</span><input id="cbPct" type="number" inputmode="decimal" step="any" placeholder="%" value="' + (PAY.cb.percent ?? (a.rate || '')) + '"></div>';
+      if (PAY.cb.type === 'redeem') h += '<input id="cbAmt" type="number" inputmode="decimal" step="any" placeholder="$ saldo que se usa" value="' + (PAY.cb.amount || '') + '">' +
+        '<div class="hint" style="text-align:left">El resto se paga con la cuenta que elijas arriba.</div>';
+      h += '</div>';
+    }
+  }
+  el.innerHTML = h;
+  el.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { const id = Number(b.dataset.pay); PAY.account_id = PAY.account_id === id ? null : id; renderPay(); });
+  el.querySelectorAll('[data-cb]').forEach(b => b.onclick = () => { const id = Number(b.dataset.cb);
+    PAY.cb = PAY.cb && PAY.cb.account_id === id ? null : { type: null, account_id: id }; renderPay(); });
+  el.querySelectorAll('[data-cbt]').forEach(b => b.onclick = () => { PAY.cb.type = b.dataset.cbt; renderPay(); });
+  const amt = document.getElementById('cbAmt'), pct = document.getElementById('cbPct');
+  if (amt) amt.oninput = () => { PAY.cb.amount = amt.value; if (pct && amt.value) { pct.value = ''; PAY.cb.percent = ''; } };
+  if (pct) { pct.oninput = () => { PAY.cb.percent = pct.value; if (pct.value) { amt.value = ''; PAY.cb.amount = ''; } }; if (pct.value && PAY.cb.percent === undefined) PAY.cb.percent = pct.value; }
+}
+if (locSel) locSel.addEventListener('change', () => { PAY.account_id = null; PAY.cb = null; renderPay(); });
+renderPay();
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const err = document.getElementById('err');
@@ -150,6 +205,13 @@ document.getElementById('f').onsubmit = async (e) => {
   if (!selected) { err.textContent = 'Elige una categoría'; return; }
   const note = document.getElementById('note').value.trim();
   if (selected.name === 'Otro gasto' && !note) { err.textContent = 'Para "Otro gasto" escribe una nota'; return; }
+  let cashback = null;
+  if (PAY.cb) {
+    if (!PAY.cb.type) { err.textContent = 'Elige "Ganar cashback" o "Usar saldo"'; return; }
+    cashback = { type: PAY.cb.type, account_id: PAY.cb.account_id };
+    if (PAY.cb.type === 'earn' && PAY.cb.percent) cashback.percent = Number(PAY.cb.percent);
+    else cashback.amount = Number(PAY.cb.amount);
+  }
   const btn = e.target.querySelector('.btn'); btn.disabled = true;
   try {
     const res = await fetch(location.pathname + '/submit', {
@@ -160,6 +222,7 @@ document.getElementById('f').onsubmit = async (e) => {
         invoiced: document.getElementById('inv').checked,
         date: document.getElementById('date').value,
         location_id: locSel ? Number(locSel.value) : META.locations[0].id,
+        account_id: PAY.account_id, cashback,
         receipt_base64: photoData
       })
     });
@@ -173,6 +236,7 @@ document.getElementById('f').onsubmit = async (e) => {
       document.getElementById('amount').value = '';
       document.getElementById('note').value = '';
       photoData = null; photoInput.value = '';
+      PAY.account_id = null; PAY.cb = null; renderPay();
       document.getElementById('photoBtn').classList.remove('has');
       document.getElementById('photoBtn').firstChild.textContent = '📷 Foto del ticket (opcional) ';
       selected = null; [...chipsEl.children].forEach(x => x.classList.remove('on'));
@@ -223,10 +287,26 @@ function pagesRouter() {
     const cat = db.prepare(
       `SELECT id FROM variable_cost_categories WHERE location_id = ? AND active = 1 AND lower(name) = lower(?)`)
       .get(locId, category);
-    const { lastInsertRowid } = db.prepare(
-      `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, logged_by, category_id)
-       VALUES (?,?,?,?,?,?,?)`)
-      .run(locId, date, description, amount, bool01(b.invoiced), link.name, cat ? cat.id : null);
+    const payer = b.account_id ? db.prepare('SELECT id FROM accounts WHERE id = ? AND location_id = ? AND active = 1')
+      .get(Number(b.account_id), locId) : null;
+    if (b.account_id && !payer) return res.status(400).json({ error: 'Cuenta inválida' });
+    const cards = require('../money/cards');
+    let lastInsertRowid;
+    db.exec('BEGIN');
+    try {
+      const cb = cards.checkCashback(locId, b.cashback || null, amount, payer ? payer.id : null);
+      ({ lastInsertRowid } = db.prepare(
+        `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, logged_by, category_id, account_id)
+         VALUES (?,?,?,?,?,?,?,?)`)
+        .run(locId, date, description, amount, bool01(b.invoiced), link.name, cat ? cat.id : null, payer ? payer.id : null));
+      cards.saveFor('oneoff', Number(lastInsertRowid), date, cb);
+      cards.assertNoOverdraw([payer && payer.id, cb && cb.account_id]);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      if (e.expose) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
 
     if (b.receipt_base64 && typeof b.receipt_base64 === 'string' && b.receipt_base64.length < 8.5e6) {
       try {

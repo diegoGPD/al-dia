@@ -283,13 +283,38 @@
     return `
       ${moneySubnav('accounts')}
       ${periodBar({ current: { start: d.start, end: d.end, periodEnd: d.periodEnd } })}
+      ${d.cards && d.cards.length ? `
+      <div class="card">
+        <div class="card-title">Credit cards & cashback <span class="hint">(as of today)</span></div>
+        ${d.cards.map(c => c.type === 'credit' ? (() => {
+          const k = c.credit, u = k.limit ? Math.min(1, k.outstanding / k.limit) : 0;
+          const cls = k.outstanding > k.limit ? 'bad' : u >= 0.8 ? 'warn' : 'good';
+          return `<div class="acc-row">
+            <div class="acc-head"><strong>💳 ${esc(c.name)}</strong>${k.shared ? ' <span class="pill">shared</span>' : ''}
+              <span class="acc-balance ${k.remaining < 0 ? 'neg' : ''}">${money(k.remaining)} <span class="hint">free</span></span></div>
+            <div class="progress slim"><div class="progress-fill ${cls === 'good' ? 'var' : cls === 'warn' ? 'comm' : 'rec'}" style="width:${u * 100}%"></div></div>
+            <div class="acc-move hint">Owed ${money(k.outstanding)} of ${money(k.limit)} ·
+              this cycle ${money(k.cycleUsage || 0)} (since ${fmtDate(k.cycleStart)}) ·
+              next cut <strong>${fmtDate(k.nextCut)}</strong> · pay by <strong>${fmtDate(k.nextDue)}</strong>
+              ${cls === 'bad' ? ' · <span class="neg">over the limit</span>' : cls === 'warn' ? ' · <span class="neg">close to the limit</span>' : ''}</div>
+          </div>`; })()
+        : `<div class="acc-row">
+            <div class="acc-head"><strong>🎁 ${esc(c.name)}</strong>${c.cashback.shared ? ' <span class="pill">shared</span>' : ''}
+              <span class="acc-balance">${money(c.cashback.balance)}</span></div>
+            <div class="acc-move hint">${c.issuer ? esc(c.issuer) + ' · ' : ''}${c.cashback.rate ? `usually ${c.cashback.rate}% back` : 'cashback balance'}</div>
+          </div>`).join('')}
+        <div class="hint">Card charges are the costs tagged to it; pay the card with a transfer from a bank. Cashback never changes profit: the cost is always counted in full.</div>
+        ${d.cashbackMoves && d.cashbackMoves.length ? `<details style="margin-top:8px"><summary class="hint">Cashback this period (${d.cashbackMoves.length})</summary>
+          ${d.cashbackMoves.map(m => `<div class="bd-row"><div class="bd-name">${esc(m.account_name)} · ${esc(m.entry_label || m.note || '')}<span class="hint"> · ${fmtDate(m.date)}</span></div>
+            <div class="bd-amt ${m.type === 'earn' ? 'pos' : 'neg'}">${m.type === 'earn' ? '+' : '−'}${money(m.amount)}</div></div>`).join('')}</details>` : ''}
+      </div>` : ''}
       <div class="card">
         <div class="card-title">Where your money is</div>
         ${d.accounts.map(a => `
           <div class="acc-row">
             <div class="acc-head"><strong>${esc(a.name)}</strong>
               <span class="acc-balance-wrap">
-                <span class="acc-balance ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</span>
+                <span class="acc-balance ${a.balance < 0 ? 'neg' : ''}">${a.type === 'credit' ? `${money(Math.max(0, -a.balance))} <span class="hint">owed</span>` : money(a.balance)}</span>
                 <button class="icon-btn adjust-acc" data-id="${a.id}" data-name="${esc(a.name)}"
                   data-balance="${a.balance}" aria-label="Correct balance">✎</button>
               </span></div>

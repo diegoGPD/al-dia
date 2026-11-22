@@ -14,6 +14,7 @@ const { num } = require('../lib/parse');
 const { todayStr, addDays, badDate } = require('../lib/dates');
 const loyalty = require('../loyalty/state');
 const cl = require('../gerente/checklists');
+const cards = require('../money/cards');
 
 const TABLET_COOKIE = 'aldia_tablet';
 const RECEIPT_DIR = path.join(DATA_DIR, 'receipts');
@@ -168,14 +169,17 @@ function publicRoutes(r) {
   // rows this gerente created today.
   const ownToday = (req) => db.prepare(
     `SELECT o.id, o.amount, o.description, o.category_id, o.account_id, o.receipt IS NOT NULL has_receipt,
-            c.name category_name, a.name account_name
+            c.name category_name, a.name account_name,
+            (SELECT json_object('type', ct.type, 'account_id', ct.account_id, 'amount', ct.amount, 'rate', ct.rate)
+               FROM cashback_transactions ct WHERE ct.entry_type = 'oneoff' AND ct.entry_id = o.id) cashback
        FROM oneoff_costs o
        LEFT JOIN variable_cost_categories c ON c.id = o.category_id
        LEFT JOIN accounts a ON a.id = o.account_id
       WHERE o.location_id = ? AND o.gerente_id = ? AND o.date = ?
         AND NOT EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id)   -- purchases are edited as purchases
       ORDER BY o.id DESC`)
-    .all(req.tablet.location_id, req.gerente.id, todayStr());
+    .all(req.tablet.location_id, req.gerente.id, todayStr())
+    .map(o => ({ ...o, cashback: o.cashback ? JSON.parse(o.cashback) : null }));
 
   r.get('/g/expenses', g, (req, res) => {
     const loc = req.tablet.location_id;
@@ -183,8 +187,8 @@ function publicRoutes(r) {
       today: todayStr(),
       categories: db.prepare(
         'SELECT id, name FROM variable_cost_categories WHERE location_id = ? AND active = 1 ORDER BY position').all(loc),
-      accounts: db.prepare(
-        'SELECT id, name FROM accounts WHERE location_id = ? AND active = 1 ORDER BY position').all(loc),
+      // Grouped by type with recommendation badges — no limits or balances on the tablet.
+      accounts: cards.options(loc, { amount: num(req.query.amount), revealAmounts: false }).accounts,
       mine: ownToday(req)
     });
   });
@@ -205,15 +209,30 @@ function publicRoutes(r) {
     return { amount, cat, acc, description: note || (cat ? cat.name : 'Otro gasto') };
   }
 
+  // Runs a write with its cashback in one transaction; a refused cashback
+  // (e.g. more than the monedero has) saves nothing.
+  function withCashback(res, fn) {
+    db.exec('BEGIN');
+    try { const out = fn(); db.exec('COMMIT'); return out; }
+    catch (e) { db.exec('ROLLBACK'); if (e.expose) { res.status(e.status).json({ error: e.message }); return null; } throw e; }
+  }
+
   r.post('/g/expenses', g, (req, res) => {
     const f = expenseFields(req);
     if (f.error) return res.status(400).json({ error: f.error });
+    const id = withCashback(res, () => {
+    const cb = cards.checkCashback(req.tablet.location_id, req.body.cashback || null, f.amount, f.acc ? f.acc.id : null);
     const id = Number(db.prepare(
       `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, account_id, category_id,
          logged_by, gerente_id, tablet_id) VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(req.tablet.location_id, todayStr(), f.description, f.amount,
         f.cat && f.cat.default_invoiced ? 1 : 0, f.acc ? f.acc.id : null, f.cat ? f.cat.id : null,
         req.gerente.name, req.gerente.id, req.tablet.id).lastInsertRowid);
+    cards.saveFor('oneoff', id, todayStr(), cb);
+    cards.assertNoOverdraw([f.acc && f.acc.id, cb && cb.account_id]);
+    return id;
+    });
+    if (id === null) return;
     saveReceipt(id, req.body.receipt_base64);
     res.json({ ok: true, id, mine: ownToday(req) });
   });
@@ -226,8 +245,18 @@ function publicRoutes(r) {
     if (!own) return res.status(403).json({ error: 'Solo puedes editar tus gastos de hoy.' });
     const f = expenseFields(req);
     if (f.error) return res.status(400).json({ error: f.error });
-    db.prepare('UPDATE oneoff_costs SET amount = ?, description = ?, category_id = ?, account_id = ? WHERE id = ?')
-      .run(f.amount, f.description, f.cat ? f.cat.id : null, f.acc ? f.acc.id : null, own.id);
+    const ok = withCashback(res, () => {
+      const old = cards.existingFor('oneoff', own.id);
+      const spec = req.body.cashback !== undefined ? req.body.cashback
+        : old ? { type: old.type, account_id: old.account_id, amount: old.rate ? undefined : old.amount, percent: old.rate ?? undefined } : null;
+      const cb = cards.checkCashback(req.tablet.location_id, spec, f.amount, f.acc ? f.acc.id : null);
+      db.prepare('UPDATE oneoff_costs SET amount = ?, description = ?, category_id = ?, account_id = ? WHERE id = ?')
+        .run(f.amount, f.description, f.cat ? f.cat.id : null, f.acc ? f.acc.id : null, own.id);
+      cards.saveFor('oneoff', own.id, todayStr(), cb);
+      cards.assertNoOverdraw([f.acc && f.acc.id, cb && cb.account_id, old && old.account_id]);
+      return true;
+    });
+    if (!ok) return;
     saveReceipt(own.id, req.body.receipt_base64);
     res.json({ ok: true, mine: ownToday(req) });
   });

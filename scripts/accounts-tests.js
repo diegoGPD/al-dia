@@ -1,0 +1,215 @@
+// Account types: debit (existing), credit cards, cashback monederos.
+// One ledger: costs stay in their own tables at full price; cards and
+// cashback only move account balances. Run: node scripts/accounts-tests.js
+process.env.DATA_DIR = process.env.DATA_DIR || '/tmp/aldia-accounts-tests';
+process.env.PORT = process.env.PORT || '4611';
+delete process.env.SETUP_CODE;
+require('node:fs').rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+const { db } = require('../src/db');
+require('../server.js');
+const calc = require('../src/calc');
+const cards = require('../src/money/cards');
+const inv = require('../src/inventario/core');
+const { todayStr, addDays } = require('../src/lib/dates');
+const B = `http://127.0.0.1:${process.env.PORT}/api`;
+
+let failures = 0;
+function chk(label, expected, actual) {
+  const ok = JSON.stringify(expected) === JSON.stringify(actual);
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'}: ${label}${ok ? '' : `  (expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)})`}`);
+  if (!ok) failures++;
+}
+const near = (a, b) => Math.abs(a - b) < 0.005;
+function client() {
+  const jar = {};
+  const call = async (method, path, body, headers = {}) => {
+    const res = await fetch((path.startsWith('/go/') ? B.replace('/api', '') : B) + path, { method,
+      headers: { 'Content-Type': 'application/json', Cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '), ...headers },
+      body: body ? JSON.stringify(body) : undefined });
+    for (const c of res.headers.getSetCookie()) {
+      const [kv] = c.split(';'); const i = kv.indexOf('=');
+      if (kv.slice(i + 1)) jar[kv.slice(0, i)] = kv.slice(i + 1); else delete jar[kv.slice(0, i)];
+    }
+    let json = null; try { json = await res.json(); } catch { /* empty */ }
+    return { status: res.status, json };
+  };
+  call.jar = jar;
+  return call;
+}
+const q1 = (sql, ...a) => db.prepare(sql).get(...a);
+const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts.find(a => a.id === id).balance;
+
+(async () => {
+  await new Promise(r => setTimeout(r, 400));
+  const owner = client();
+  await owner('POST', '/setup', { name: 'Diego', email: 'd@t.mx', password: 'password123', locationName: 'Bugo MTY' });
+  await owner('POST', '/locations', { name: 'Bugo TRC' });
+  const [MTY, TRC] = db.prepare('SELECT id FROM locations ORDER BY id').all().map(r => r.id);
+  const today = todayStr();
+  const L = `?location=${MTY}`;
+  const cash = q1(`SELECT id FROM accounts WHERE location_id = ? AND name = 'Cash'`, MTY).id;
+  const bank = q1(`SELECT id FROM accounts WHERE location_id = ? AND name = 'Bank 1'`, MTY).id;
+
+  console.log('== existing accounts are debit, untouched ==');
+  chk('four defaults, type NULL = debit', [4, 0], [q1('SELECT COUNT(*) c FROM accounts WHERE location_id = ?', MTY).c,
+    q1('SELECT COUNT(*) c FROM accounts WHERE type IS NOT NULL').c]);
+  chk('typeOf(NULL) is debit', 'debit', cards.typeOf({ type: null }));
+
+  console.log('== creating credit and cashback accounts ==');
+  let r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'Banorte Oro', type: 'credit', issuer: 'Banorte' });
+  chk('credit needs limit + cut + due', 400, r.status);
+  r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'Banorte Oro', type: 'credit', issuer: 'Banorte',
+    credit_limit: 10000, cut_day: 15, due_day: 5, opening_balance: 1000 });
+  const banorte = r.json.id;
+  chk('"saldo usado" stored as debt (negative opening)', -1000, q1('SELECT opening_balance b FROM accounts WHERE id = ?', banorte).b);
+  r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'BBVA Azul', type: 'credit', issuer: 'BBVA',
+    credit_limit: 5000, cut_day: 31, due_day: 20, share_location_ids: [TRC] });
+  const bbva = r.json.id;
+  const bbvaTRC = q1(`SELECT id FROM accounts WHERE location_id = ? AND name = 'BBVA Azul'`, TRC).id;
+  chk('shared card: one row per sucursal, same group', true,
+    !!q1('SELECT card_group g FROM accounts WHERE id = ?', bbva).g && q1('SELECT card_group g FROM accounts WHERE id = ?', bbva).g === q1('SELECT card_group g FROM accounts WHERE id = ?', bbvaTRC).g);
+  r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'HEB Monedero', type: 'cashback', issuer: 'HEB', cashback_rate: 2, opening_balance: 50 });
+  const heb = r.json.id;
+  chk('cashback rate kept, credit fields dropped', [2, null], Object.values(q1('SELECT cashback_rate a, credit_limit b FROM accounts WHERE id = ?', heb)));
+
+  console.log('== credit: cycle by cut date, outstanding, remaining ==');
+  chk('on the cut date → closing cycle', { start: '2026-10-16', cut: '2026-11-15' }, cards.cycleFor('2026-11-15', 15));
+  chk('day after the cut → next cycle', { start: '2026-11-16', cut: '2026-12-15' }, cards.cycleFor('2026-11-16', 15));
+  chk('cut day 31 in February clamps', { start: '2026-02-01', cut: '2026-02-28' }, cards.cycleFor('2026-02-28', 31));
+  await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Gas', amount: 2500, invoiced: true, account_id: banorte });
+  let st = cards.creditStatus(q1('SELECT * FROM accounts WHERE id = ?', banorte));
+  chk('outstanding = opening debt + charges', 3500, st.outstanding);
+  chk('remaining = limit − outstanding', 6500, st.remaining);
+  chk('this cycle usage counts the charge (opening is not a charge)', 2500, st.cycleUsage);
+  chk('next cut is in the future or today', true, st.nextCut >= today);
+  chk('next due is in the future or today', true, st.nextDue >= today);
+  await owner('POST', '/transfers', { location_id: MTY, date: today, from_account_id: bank, to_account_id: banorte, amount: 1500 });
+  st = cards.creditStatus(q1('SELECT * FROM accounts WHERE id = ?', banorte));
+  chk('a payment is a transfer into the card', [2000, 8000], [st.outstanding, st.remaining]);
+  // shared card: TRC's spend counts against the same limit
+  await owner('POST', '/oneoff', { location_id: TRC, date: today, description: 'Luz', amount: 1200, invoiced: true, account_id: bbvaTRC });
+  await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Agua', amount: 800, invoiced: true, account_id: bbva });
+  st = cards.creditStatus(q1('SELECT * FROM accounts WHERE id = ?', bbva));
+  chk('shared card adds both sucursales', [2000, 3000, true], [st.outstanding, st.remaining, st.shared]);
+  await owner('PUT', `/categories/accounts/${bbva}${L}`, { location_id: MTY, credit_limit: 6000 });
+  chk('editing terms updates every sucursal row', 6000, q1('SELECT credit_limit l FROM accounts WHERE id = ?', bbvaTRC).l);
+
+  console.log('== profit never sees cards or cashback ==');
+  const sumBefore = calc.summary(MTY, today, today);
+
+  console.log('== cashback: earn, redeem, never more than the balance ==');
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Súper', amount: 1000, invoiced: false, account_id: banorte,
+    cashback: { type: 'earn', account_id: heb, percent: 2 } });
+  chk('earn by %', 200, r.status);
+  const superId = r.json.id;
+  chk('2% of 1000 = 20, rate kept', [20, 2], Object.values(q1(`SELECT amount a, rate r FROM cashback_transactions WHERE entry_id = ?`, superId)));
+  chk('monedero balance: 50 + 20', 70, bal(MTY, heb));
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Súper 2', amount: 300, invoiced: false, account_id: cash,
+    cashback: { type: 'earn', account_id: heb, amount: 15 } });
+  chk('earn by flat amount', [200, 85], [r.status, bal(MTY, heb)]);
+  const cashBefore = bal(MTY, cash);
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Súper 3', amount: 400, invoiced: false, account_id: cash,
+    cashback: { type: 'redeem', account_id: heb, amount: 86 } });
+  chk('redeem more than balance is refused, not clamped', [400, true], [r.status, /saldo suficiente/.test(r.json.error)]);
+  chk('…and nothing was saved', 0, q1(`SELECT COUNT(*) c FROM oneoff_costs WHERE description = 'Súper 3'`).c);
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Súper 3', amount: 400, invoiced: false, account_id: cash,
+    cashback: { type: 'redeem', account_id: heb, amount: 85 } });
+  chk('redeem the exact balance', [200, 0], [r.status, bal(MTY, heb)]);
+  chk('the payer is only charged the rest (400 − 85)', true, near(cashBefore - 315, bal(MTY, cash)));
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'X', amount: 50, invoiced: false, account_id: cash,
+    cashback: { type: 'redeem', account_id: heb, amount: 60 } });
+  chk('cannot redeem more than the purchase', 400, r.status);
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Y', amount: 10, invoiced: false, account_id: heb });
+  chk('paying straight from an empty monedero is refused', 400, r.status);
+
+  console.log('== editing and deleting keep balances right ==');
+  r = await owner('PUT', `/oneoff/${superId}`, { location_id: MTY, amount: 2000 });
+  chk('a % earn follows the new total (2% of 2000)', 40, q1(`SELECT amount a FROM cashback_transactions WHERE entry_id = ?`, superId).a);
+  // HEB now: 50 opening + 40 (Súper) + 15 (Súper 2) − 85 (Súper 3) = 20
+  chk('monedero balance before removing', 20, bal(MTY, heb));
+  r = await owner('PUT', `/oneoff/${superId}`, { location_id: MTY, cashback: null });
+  chk('removing an earn that was already spent is refused (would leave −20)', [400, 40], [r.status,
+    q1(`SELECT amount a FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ?`, superId).a]);
+  r = await owner('DELETE', `/oneoff/${superId}${L}`);
+  chk('deleting that purchase is refused for the same reason', [400, 1], [r.status, q1('SELECT COUNT(*) c FROM oneoff_costs WHERE id = ?', superId).c]);
+  const s3 = q1(`SELECT id FROM oneoff_costs WHERE description = 'Súper 3'`).id;
+  await owner('DELETE', `/oneoff/${s3}${L}`);
+  chk('deleting the purchase that redeemed gives the 85 back', [0, 105], [
+    q1(`SELECT COUNT(*) c FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ?`, s3).c, bal(MTY, heb)]);
+  r = await owner('PUT', `/oneoff/${superId}`, { location_id: MTY, cashback: null });
+  chk('now removing the earn is fine', [200, 65], [r.status, bal(MTY, heb)]);
+  await owner('PUT', `/oneoff/${superId}`, { location_id: MTY, cashback: { type: 'earn', account_id: heb, percent: 2 } });
+
+  console.log('== profit is the same with and without cashback ==');
+  const sumAfter = calc.summary(MTY, today, today);
+  const costsAdded = 2000 + 300;                              // Súper (edited to 2000) + Súper 2; Súper 3 deleted
+  chk('costs are counted at full price', true, near(sumBefore.costs.total + costsAdded, sumAfter.costs.total));
+  chk('profit is unchanged by cashback (costs alone move it)', true, near(sumAfter.profit, sumBefore.profit - costsAdded));
+  const v0 = calc.accountsView(MTY, today, today);
+  const taggedCosts = v0.accounts.reduce((s, a) => s + a.moneyOut, 0) - 1500;   // minus the card-payment transfer
+  chk('tagged out + unassigned = costs (cashback moves money, never adds cost)', true, near(taggedCosts + v0.unassigned.moneyOut, v0.totals.costs));
+
+  console.log('== recommendation badges ==');
+  let o = (await owner('GET', `/accounts/options${L}&amount=500&store=HEB%20Cumbres`)).json;
+  chk('grouped: debit, credit, cashback', ['debit', 'credit', 'cashback'], o.groups.map(g => g.type));
+  const best = o.accounts.find(a => a.recommended);
+  chk('most headroom gets ⭐', 'Banorte Oro', best && best.name);
+  chk('store match on the monedero', true, o.accounts.find(a => a.id === heb).badges.some(b => b.text === '⭐ gana 2% aquí'));
+  o = (await owner('GET', `/accounts/options${L}&amount=9000`)).json;
+  chk('purchase over the limit → ⛔', true, o.accounts.find(a => a.id === bbva).badges.some(b => b.kind === 'over'));
+
+  console.log('== gerente tablet: badges, no balances; cashback on expenses ==');
+  await owner('POST', '/gerente-admin/gerentes', { name: 'Ana', pin: '1234', location_ids: [MTY] });
+  const tablet = client();
+  await tablet('POST', '/login', { email: 'd@t.mx', password: 'password123' });
+  await tablet('POST', '/gerente-admin/tablets/register', { location_id: MTY, name: 'Caja' });
+  await tablet('POST', '/logout');
+  const A = { 'X-Gerente': (await tablet('POST', '/g/pin', { pin: '1234' })).json.token };
+  const g = (await tablet('GET', '/g/expenses', null, A)).json;
+  const gCard = g.accounts.find(a => a.id === banorte);
+  chk('tablet sees types and badges', ['credit', true], [gCard.type, Array.isArray(gCard.badges)]);
+  chk('tablet never sees limits or balances', [undefined, undefined, undefined],
+    [gCard.credit, g.accounts.find(a => a.id === heb).cashback, gCard.headroom]);
+  r = await tablet('POST', '/g/expenses', { amount: 200, account_id: cash, cashback: { type: 'earn', account_id: heb, amount: 4 } }, A);
+  chk('gerente expense earns cashback', [200, 4], [r.status, q1(`SELECT amount a FROM cashback_transactions WHERE entry_id = ?`, r.json.id).a]);
+  r = await tablet('POST', '/g/expenses', { amount: 200, account_id: cash, cashback: { type: 'redeem', account_id: heb, amount: 9999 } }, A);
+  chk('gerente over-redeem refused', 400, r.status);
+
+  console.log('== compras carry cashback on their total ==');
+  const out = inv.saveCompra({ locationId: MTY, gerenteId: null, userId: 1, name: 'Diego' }, { client_uid: 'cb-1', account_id: banorte,
+    lineas: [{ nuevo_insumo: { nombre: 'Pollo', categoria: 'Proteína', unidad_base: 'kg' }, cantidad: 5, total: 600 }],
+    cashback: { type: 'earn', account_id: heb, percent: 2 } });
+  chk('2% of a 600 compra', 12, out.compra.cashback.amount);
+  inv.updateCompra(out.compra.id, { gerenteId: null, userId: 1, name: 'Diego' }, { account_id: banorte,
+    lineas: [{ insumo_id: q1(`SELECT id FROM insumos WHERE nombre='Pollo'`).id, cantidad: 5, total: 900 }] });
+  chk('edit keeps the % and follows the new total', 18, q1(`SELECT amount a FROM cashback_transactions WHERE entry_type='compra' AND entry_id = ?`, out.compra.id).a);
+  let threw = null;
+  const hebNow = bal(MTY, heb);
+  try { inv.saveCompra({ locationId: MTY, userId: 1, name: 'Diego' }, { client_uid: 'cb-2', account_id: cash,
+    lineas: [{ insumo_id: q1(`SELECT id FROM insumos WHERE nombre='Pollo'`).id, cantidad: 1, total: 5000 }],
+    cashback: { type: 'redeem', account_id: heb, amount: hebNow + 1 } }); } catch (e) { threw = e.message; }
+  chk('compra over-redeem refused and rolled back', [true, 0], [/saldo suficiente/.test(threw || ''), q1(`SELECT COUNT(*) c FROM compras WHERE client_uid = 'cb-2'`).c]);
+  chk('ledger agrees', [], inv.ledgerDrift());
+  inv.deleteCompra(out.compra.id);
+  chk('voiding a compra removes its cashback', 0, q1(`SELECT COUNT(*) c FROM cashback_transactions WHERE entry_type='compra' AND entry_id = ?`, out.compra.id).c);
+
+  console.log('== /go quick link: account + cashback ==');
+  const goUrl = (await owner('POST', '/quick-links/1')).json.url;
+  const path = new URL(goUrl).pathname;
+  const page = await (await fetch(goUrl)).text();
+  chk('page lists the accounts', true, page.includes('Banorte Oro') && page.includes('Pagado con'));
+  r = await client()('POST', `${path}/submit`, { amount: 100, category: 'Otro gasto', note: 'hielo', location_id: MTY, account_id: cash,
+    cashback: { type: 'earn', account_id: heb, amount: 2 } });
+  chk('quick expense with payer + cashback', [200, cash], [r.status, q1(`SELECT account_id a FROM oneoff_costs WHERE description = 'hielo'`).a]);
+  r = await client()('POST', `${path}/submit`, { amount: 100, category: 'Otro gasto', note: 'hielo2', location_id: MTY, account_id: bbvaTRC });
+  chk('another sucursal\'s account is refused', 400, r.status);
+
+  console.log('== accounts page carries card status ==');
+  const v = (await owner('GET', `/accounts-view${L}&granularity=day`)).json;
+  chk('cards listed with their status', ['Banorte Oro', 'BBVA Azul', 'HEB Monedero'], v.cards.map(c => c.name));
+  chk('cashback moves listed', true, v.cashbackMoves.length > 0);
+  chk('an account with history is archived, not deleted', true, (await owner('DELETE', `/categories/accounts/${heb}${L}`)).json.archived);
+
+  console.log(failures ? `\n${failures} FAILURE(S)` : '\nALL ACCOUNTS TESTS PASSED');
+  process.exit(failures ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

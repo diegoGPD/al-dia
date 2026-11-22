@@ -209,7 +209,7 @@
             <datalist id="provs">${S.cat.proveedores.map(p => `<option value="${esc(p.nombre)}">`).join('')}</datalist></div>
         </div>
         <label class="f">¿De dónde salió el dinero?</label>
-        <div class="chips">${S.cat.cuentas.map(c => `<button class="chip ${d.account_id === c.id ? 'on' : ''}" data-act="acc" data-id="${c.id}">${esc(c.nombre)}</button>`).join('')}</div>
+        ${payHtml(d)}
         <div class="two" style="margin-top:12px">
           <button class="btn small" data-act="photo">${d.foto ? '📎 Foto lista' : '📷 Foto del ticket'}</button>
           <button class="btn small" data-act="goMine">Mis compras de hoy${pend ? ` · ${pend} ⏳` : ''}</button>
@@ -233,6 +233,11 @@
     const f = document.getElementById('cFecha'), p = document.getElementById('cProv'), file = document.getElementById('cFile');
     f.onchange = () => { S.draft.fecha = f.value || localToday(); saveDraft(); };
     p.oninput = () => { S.draft.proveedor = p.value; saveDraft(); };
+    p.onchange = () => render();                     // the proveedor can change which monedero gets ⭐
+    const ca = document.getElementById('cbAmt'), cp = document.getElementById('cbPct');
+    if (ca) ca.oninput = () => { S.draft.cb.amount = ca.value; if (cp && ca.value) { cp.value = ''; S.draft.cb.percent = ''; } saveDraft(); };
+    if (cp) { if (cp.value && S.draft.cb.percent === undefined && !S.draft.cb.amount) S.draft.cb.percent = cp.value;
+      cp.oninput = () => { S.draft.cb.percent = cp.value; if (cp.value && ca) { ca.value = ''; S.draft.cb.amount = ''; } saveDraft(); }; }
     file.onchange = () => {
       const x = file.files && file.files[0]; if (!x) return;
       const img = new Image();
@@ -414,10 +419,71 @@
     if (sh.editIndex === null) toast(`Agregado: ${ins.nombre}`);
   };
 
+  // ---- payment + monedero ---------------------------------------------------
+  // Chips grouped by type with badges (no balances on the phone). A monedero
+  // can earn cashback on this purchase or pay part / all of it.
+  const GRUPO = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito' };
+  const normTxt = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  function badgesOf(c, d) {
+    let b = (c.badges || []).slice();
+    // The phone knows the proveedor; the server's list doesn't. Same rule as the server.
+    if (c.type === 'cashback' && c.rate && c.issuer && d.proveedor &&
+        (normTxt(d.proveedor).includes(normTxt(c.issuer)) || normTxt(c.issuer).includes(normTxt(d.proveedor))))
+      b = [{ kind: 'best', text: `⭐ gana ${c.rate}% aquí` }, ...b.filter(x => !/^⭐? ?gana/.test(x.text))];
+    return b.map(x => `<span class="bdg ${x.kind}">${esc(x.text)}</span>`).join('');
+  }
+  function payHtml(d) {
+    const cs = S.cat.cuentas;
+    let h = '';
+    for (const t of ['debit', 'credit']) {
+      const g = cs.filter(c => (c.type || 'debit') === t);
+      if (g.length) h += `<div class="hint" style="margin:4px 0">${GRUPO[t]}</div><div class="chips">${g.map(c =>
+        `<button class="chip ${d.account_id === c.id ? 'on' : ''}" data-act="acc" data-id="${c.id}">${esc(c.nombre)} ${badgesOf(c, d)}</button>`).join('')}</div>`;
+    }
+    const mon = cs.filter(c => c.type === 'cashback');
+    if (mon.length) {
+      h += `<label class="f">Monedero (cashback)</label><div class="chips">${mon.map(c =>
+        `<button class="chip ${d.cb && d.cb.account_id === c.id ? 'on' : ''}" data-act="cb" data-id="${c.id}">${esc(c.nombre)} ${badgesOf(c, d)}</button>`).join('')}</div>`;
+      if (d.cb) {
+        const c = mon.find(x => x.id === d.cb.account_id) || {};
+        h += `<div class="two" style="margin-top:8px">
+            <button class="btn small ${d.cb.type === 'earn' ? 'primary' : ''}" data-act="cbType" data-t="earn">Ganar cashback</button>
+            <button class="btn small ${d.cb.type === 'redeem' ? 'primary' : ''}" data-act="cbType" data-t="redeem">Usar saldo</button></div>`;
+        if (d.cb.type === 'earn') h += `<div class="two" style="margin-top:8px">
+            <input class="in" id="cbAmt" inputmode="decimal" placeholder="$ ganado" value="${esc(d.cb.amount || '')}">
+            <input class="in" id="cbPct" inputmode="decimal" placeholder="%" value="${esc(d.cb.percent ?? (d.cb.amount ? '' : c.rate || ''))}"></div>`;
+        if (d.cb.type === 'redeem') h += `<input class="in" id="cbAmt" inputmode="decimal" placeholder="$ saldo que se usa" value="${esc(d.cb.amount || '')}" style="margin-top:8px">
+            <div class="hint">El resto se paga con la cuenta marcada arriba. Si el monedero paga todo, no marques otra.</div>`;
+      }
+    }
+    return h;
+  }
+  // { account_id, cashback } for the API, or a message saying what is missing.
+  function payOf(d) {
+    let account_id = d.account_id || null, cashback = null;
+    const n = v => Number(String(v ?? '').replace(/[$,\s]/g, ''));
+    if (d.cb) {
+      if (!d.cb.type) return { error: 'Elige "Ganar cashback" o "Usar saldo".' };
+      if (d.cb.type === 'earn') {
+        cashback = { type: 'earn', account_id: d.cb.account_id };
+        if (d.cb.percent) cashback.percent = n(d.cb.percent); else cashback.amount = n(d.cb.amount);
+      } else {
+        const r = n(d.cb.amount) || 0, total = draftTotal();
+        if (!account_id && (!r || Math.abs(r - total) < 0.005)) account_id = d.cb.account_id;
+        else if (!account_id) return { error: 'Marca con qué cuenta se pagó el resto.' };
+        else cashback = { type: 'redeem', account_id: d.cb.account_id, amount: r };
+      }
+    }
+    return { account_id, cashback };
+  }
+  ACT.cb = el => { const id = Number(el.dataset.id); S.draft.cb = S.draft.cb && S.draft.cb.account_id === id ? null : { account_id: id, type: null }; saveDraft(); render(); };
+  ACT.cbType = el => { S.draft.cb.type = el.dataset.t; saveDraft(); render(); };
+
   // ---- save -----------------------------------------------------------------
   function payload(d) {
+    const pay = payOf(d);
     return { client_uid: d.uid, location_id: S.loc, fecha: d.fecha, proveedor_nombre: d.proveedor.trim() || undefined,
-      account_id: d.account_id || undefined, notas: d.notas || undefined, foto_base64: d.foto || undefined,
+      account_id: pay.account_id || undefined, cashback: pay.cashback, notas: d.notas || undefined, foto_base64: d.foto || undefined,
       lineas: d.lineas.map(ln => {
         const ins = insumoOf(ln.insumo_id);
         const o = { cantidad: ln.cantidad, total: ln.total };
@@ -431,6 +497,7 @@
   ACT.saveCompra = async el => {
     const d = S.draft;
     if (!d.lineas.length) return;
+    const pe = payOf(d).error; if (pe) return toast(pe, true);
     el.disabled = true;
     if (d.account_id) LS.set('c.lastAccount.' + S.loc, d.account_id);
     if (d.editingId) {
@@ -509,7 +576,11 @@
   };
   ACT.editCompra = el => {
     const c = S.mine.find(x => x.id === Number(el.dataset.id)); if (!c) return;
-    S.draft = { uid: uid(), editingId: c.id, fecha: c.fecha, proveedor: c.proveedor || '', account_id: c.account_id, foto: null, notas: c.notas || '',
+    const paidByMon = !c.cashback && c.account_id && (S.cat.cuentas.find(x => x.id === c.account_id) || {}).type === 'cashback';
+    S.draft = { uid: uid(), editingId: c.id, fecha: c.fecha, proveedor: c.proveedor || '', foto: null, notas: c.notas || '',
+      account_id: paidByMon ? null : c.account_id,
+      cb: c.cashback ? { account_id: c.cashback.account_id, type: c.cashback.type, amount: c.cashback.rate ? '' : String(c.cashback.amount), percent: c.cashback.rate ? String(c.cashback.rate) : undefined }
+        : paidByMon ? { account_id: c.account_id, type: 'redeem', amount: String(c.total) } : null,
       lineas: c.lineas.map(l => ({ insumo_id: l.insumo_id, nombre: l.insumo, unidad: l.unidad, cantidad: l.cantidad, total: l.total,
         pres: l.presentacion_nombre ? { id: l.presentacion_id, nombre: l.presentacion_nombre, factor: l.factor } : null })) };
     saveDraft(); go('capture');

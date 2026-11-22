@@ -125,3 +125,10 @@ video.cam { width: 100%; max-height: 52vh; background: #000; border-radius: 16px
 #toast.show { display: block; }
 .item:disabled { opacity: 1; color: inherit; cursor: default; }
 .sec-head:disabled { opacity: 1; }
+
+/* Recommendation badges on payment chips (no amounts: badges only). */
+.bdg { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 7px; margin-left: 4px; background: #eef3f1; color: #5b6b65; vertical-align: middle; }
+.chip.on .bdg { background: rgba(255,255,255,.25); color: inherit; }
+.bdg.best { background: #e3f4ea; color: #1a7f5a; }
+.bdg.warn { background: #fff4d6; color: #8a6100; }
+.bdg.over { background: #fde7e4; color: #c0392b; }

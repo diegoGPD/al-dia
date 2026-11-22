@@ -5,6 +5,7 @@ const { num, bool01 } = require('../lib/parse');
 const { badDate, todayStr, addDays } = require('../lib/dates');
 const { upsertDayRevenue } = require('../lib/revenue');
 const calc = require('../calc');
+const cards = require('../money/cards');
 
 module.exports = (r) => {
   // ---- revenue ----
@@ -67,7 +68,8 @@ module.exports = (r) => {
       .all(req.locationId, date);
     const accounts = db.prepare(
       'SELECT id, name FROM accounts WHERE location_id = ? AND active = 1 ORDER BY position, id').all(req.locationId);
-    res.json({ dayRevenue: revenue ? revenue.total : null, categories, existing, accounts });
+    res.json({ dayRevenue: revenue ? revenue.total : null, categories, existing, accounts,
+      accountOptions: cards.options(req.locationId) });
   });
 
   r.put('/costs/day', checkLocation, (req, res) => {
@@ -78,11 +80,24 @@ module.exports = (r) => {
       `INSERT INTO variable_costs (location_id, date, category_id, amount, invoiced, account_id) VALUES (?,?,?,?,?,?)
        ON CONFLICT (location_id, date, category_id) DO UPDATE
          SET amount = excluded.amount, invoiced = excluded.invoiced, account_id = excluded.account_id`);
-    for (const row of rows) {
-      const amt = num(row.amount);
-      if (amt === 0) del.run(req.locationId, date, Number(row.category_id));
-      else up.run(req.locationId, date, Number(row.category_id), amt, bool01(row.invoiced),
-        row.account_id ? Number(row.account_id) : null);
+    // A row paid from a monedero spends its balance: the whole day is refused
+    // if that would leave any monedero below zero (never clamped).
+    db.exec('BEGIN');
+    try {
+      const touched = db.prepare('SELECT account_id FROM variable_costs WHERE location_id = ? AND date = ?').all(req.locationId, date).map(r => r.account_id);
+      for (const row of rows) {
+        const amt = num(row.amount);
+        if (amt === 0) del.run(req.locationId, date, Number(row.category_id));
+        else up.run(req.locationId, date, Number(row.category_id), amt, bool01(row.invoiced),
+          row.account_id ? Number(row.account_id) : null);
+        touched.push(row.account_id);
+      }
+      cards.assertNoOverdraw(touched);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      if (e.expose) return res.status(e.status).json({ error: e.message });
+      throw e;
     }
     res.json({ ok: true });
   });
@@ -141,10 +156,15 @@ module.exports = (r) => {
     res.json({ active, ended });
   });
 
+  // A recurring cost is spread day by day, so it can't be checked against a
+  // monedero's balance: monederos pay single purchases only.
+  const isMonedero = id => !!id && cards.typeOf(db.prepare('SELECT type FROM accounts WHERE id = ?').get(Number(id)) || {}) === 'cashback';
+  const MONEDERO_RECURRING = 'Un costo recurrente no se puede pagar con un monedero de cashback.';
   r.post('/recurring', requireOwner, checkLocation, (req, res) => {
     const { category_id, description, amount, frequency, invoiced, start_date, end_date, account_id } = req.body;
     if (!category_id || !description || num(amount) <= 0 || !['weekly', 'biweekly', 'monthly'].includes(frequency))
       return res.status(400).json({ error: 'Category, description, amount and frequency are required' });
+    if (isMonedero(account_id)) return res.status(400).json({ error: MONEDERO_RECURRING });
     const start = !badDate(start_date) ? start_date : todayStr();
     // Empty / null end date = ongoing. If given, it can't be before the start.
     const end = badDate(end_date) ? null : end_date;
@@ -163,6 +183,7 @@ module.exports = (r) => {
       .get(Number(req.params.id), req.locationId);
     if (!it) return res.status(404).json({ error: 'Not found' });
     const b = req.body;
+    if (b.account_id !== undefined && isMonedero(b.account_id)) return res.status(400).json({ error: MONEDERO_RECURRING });
     const start = !badDate(b.start_date) ? b.start_date : it.start_date;
     // null or '' = ongoing (the form's "Ongoing" toggle sends null).
     const end = (b.end_date === null || b.end_date === '') ? null
@@ -234,22 +255,40 @@ module.exports = (r) => {
     if (badDate(start) || badDate(end)) return res.status(400).json({ error: 'Invalid range' });
     res.json(db.prepare(
       `SELECT o.*, c.name category_name,
-              EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id) es_compra FROM oneoff_costs o
+              EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id) es_compra,
+              (SELECT json_object('type', ct.type, 'account_id', ct.account_id, 'amount', ct.amount, 'rate', ct.rate)
+                 FROM cashback_transactions ct WHERE ct.entry_type = 'oneoff' AND ct.entry_id = o.id) cashback
+         FROM oneoff_costs o
        LEFT JOIN variable_cost_categories c ON c.id = o.category_id
        WHERE o.location_id = ? AND o.date BETWEEN ? AND ? ORDER BY o.date DESC, o.id DESC`)
-      .all(req.locationId, start, end));
+      .all(req.locationId, start, end).map(o => ({ ...o, cashback: o.cashback ? JSON.parse(o.cashback) : null })));
   });
 
+  // body.cashback: { type: 'earn'|'redeem', account_id, amount?, percent? } — optional.
   r.post('/oneoff', checkLocation, (req, res) => {
     const { date, description, amount, invoiced, account_id, category_id } = req.body;
     if (badDate(date) || !description || num(amount) <= 0)
       return res.status(400).json({ error: 'Date, description and amount are required' });
-    const { lastInsertRowid } = db.prepare(
-      `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, account_id, category_id)
-       VALUES (?,?,?,?,?,?,?)`)
-      .run(req.locationId, date, description.trim(), num(amount), bool01(invoiced),
-        account_id ? Number(account_id) : null, category_id ? Number(category_id) : null);
-    res.json({ id: Number(lastInsertRowid) });
+    const payer = account_id ? Number(account_id) : null;
+    if (payer && !db.prepare('SELECT 1 x FROM accounts WHERE id = ? AND location_id = ?').get(payer, req.locationId))
+      return res.status(400).json({ error: 'That account is not in this location' });
+    db.exec('BEGIN');
+    try {
+      const cb = cards.checkCashback(req.locationId, req.body.cashback || null, num(amount), payer);
+      const { lastInsertRowid } = db.prepare(
+        `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, account_id, category_id)
+         VALUES (?,?,?,?,?,?,?)`)
+        .run(req.locationId, date, description.trim(), num(amount), bool01(invoiced),
+          payer, category_id ? Number(category_id) : null);
+      cards.saveFor('oneoff', Number(lastInsertRowid), date, cb);
+      cards.assertNoOverdraw([payer, cb && cb.account_id]);
+      db.exec('COMMIT');
+      res.json({ id: Number(lastInsertRowid) });
+    } catch (e) {
+      db.exec('ROLLBACK');
+      if (e.expose) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
   });
 
   r.put('/oneoff/:id', checkLocation, (req, res) => {
@@ -258,22 +297,56 @@ module.exports = (r) => {
     if (!it) return res.status(404).json({ error: 'Not found' });
     if (isCompraCost(it.id)) return res.status(409).json({ error: COMPRA_LOCK });
     const b = req.body;
-    db.prepare(`UPDATE oneoff_costs SET date=?, description=?, amount=?, invoiced=?, account_id=?, category_id=?
-      WHERE id=?`)
-      .run(!badDate(b.date) ? b.date : it.date,
-        b.description !== undefined ? String(b.description).trim() : it.description,
-        b.amount !== undefined ? num(b.amount) : it.amount,
-        b.invoiced !== undefined ? bool01(b.invoiced) : it.invoiced,
-        b.account_id !== undefined ? (b.account_id ? Number(b.account_id) : null) : it.account_id,
-        b.category_id !== undefined ? (b.category_id ? Number(b.category_id) : null) : it.category_id,
-        it.id);
-    res.json({ ok: true });
+    const date = !badDate(b.date) ? b.date : it.date;
+    const amount = b.amount !== undefined ? num(b.amount) : it.amount;
+    const payer = b.account_id !== undefined ? (b.account_id ? Number(b.account_id) : null) : it.account_id;
+    if (payer && !db.prepare('SELECT 1 x FROM accounts WHERE id = ? AND location_id = ?').get(payer, req.locationId))
+      return res.status(400).json({ error: 'That account is not in this location' });
+    db.exec('BEGIN');
+    try {
+      // cashback: undefined = keep what it had; null = remove; object = replace.
+      const old = cards.existingFor('oneoff', it.id);
+      const spec = b.cashback !== undefined ? b.cashback
+        : old ? { type: old.type, account_id: old.account_id, amount: old.rate ? undefined : old.amount, percent: old.rate ?? undefined } : null;
+      const cb = cards.checkCashback(req.locationId, spec, amount, payer);
+      db.prepare(`UPDATE oneoff_costs SET date=?, description=?, amount=?, invoiced=?, account_id=?, category_id=?
+        WHERE id=?`)
+        .run(date,
+          b.description !== undefined ? String(b.description).trim() : it.description,
+          amount,
+          b.invoiced !== undefined ? bool01(b.invoiced) : it.invoiced,
+          payer,
+          b.category_id !== undefined ? (b.category_id ? Number(b.category_id) : null) : it.category_id,
+          it.id);
+      cards.saveFor('oneoff', it.id, date, cb);
+      // The old monedero too: removing an earn that was already spent would overdraw it.
+      cards.assertNoOverdraw([payer, cb && cb.account_id, old && old.account_id]);
+      db.exec('COMMIT');
+      res.json({ ok: true });
+    } catch (e) {
+      db.exec('ROLLBACK');
+      if (e.expose) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
   });
 
   r.delete('/oneoff/:id', checkLocation, (req, res) => {
     if (isCompraCost(req.params.id)) return res.status(409).json({ error: COMPRA_LOCK });
-    db.prepare('DELETE FROM oneoff_costs WHERE id = ? AND location_id = ?')
-      .run(Number(req.params.id), req.locationId);
+    const it = db.prepare('SELECT id FROM oneoff_costs WHERE id = ? AND location_id = ?').get(Number(req.params.id), req.locationId);
+    if (it) {
+      db.exec('BEGIN');
+      try {
+        const old = cards.existingFor('oneoff', it.id);
+        cards.removeFor('oneoff', it.id);
+        db.prepare('DELETE FROM oneoff_costs WHERE id = ?').run(it.id);
+        if (old && old.type === 'earn') cards.assertNoOverdraw([old.account_id]);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        if (e.expose) return res.status(e.status).json({ error: `${e.message} Ese cashback ya se usó; borra primero la compra donde se usó.` });
+        throw e;
+      }
+    }
     res.json({ ok: true });
   });
 

@@ -4,6 +4,7 @@ const { checkLocation } = require('../auth');
 const { num } = require('../lib/parse');
 const { badDate, todayStr, periodBounds, effectiveEnd } = require('../lib/dates');
 const calc = require('../calc');
+const cards = require('../money/cards');
 
 const BALANCE_PIN = process.env.BALANCE_PIN || '2374';
 
@@ -30,7 +31,46 @@ module.exports = (r) => {
        JOIN accounts ta ON ta.id = t.to_account_id
        WHERE t.location_id = ? AND t.date BETWEEN ? AND ? ORDER BY t.date DESC, t.id DESC`)
       .all(req.locationId, bounds.start, end);
+    // Credit cards and cashback: always as of today (a card's cycle and a
+    // monedero's balance don't depend on the period being viewed).
+    view.cards = db.prepare('SELECT * FROM accounts WHERE location_id = ? AND active = 1 ORDER BY position, id')
+      .all(req.locationId).filter(a => cards.typeOf(a) !== 'debit').map(a => ({
+        id: a.id, name: a.name, type: cards.typeOf(a), issuer: a.issuer,
+        cut_day: a.cut_day, due_day: a.due_day,
+        ...(cards.typeOf(a) === 'credit' ? { credit: cards.creditStatus(a) } : { cashback: cards.cashbackStatus(a) })
+      }));
+    view.cashbackMoves = db.prepare(
+      `SELECT ct.*, a.name account_name,
+              CASE ct.entry_type WHEN 'oneoff' THEN (SELECT description FROM oneoff_costs WHERE id = ct.entry_id)
+                                 WHEN 'compra' THEN 'Compra #' || ct.entry_id END entry_label
+         FROM cashback_transactions ct JOIN accounts a ON a.id = ct.account_id
+        WHERE ct.location_id = ? AND ct.date BETWEEN ? AND ? ORDER BY ct.date DESC, ct.id DESC`)
+      .all(req.locationId, bounds.start, end);
     res.json(view);
+  });
+
+  // Every account for a payment selector, grouped by type, with the first-pass
+  // recommendation badges for a purchase of `amount` at `store`.
+  r.get('/accounts/options', checkLocation, (req, res) => {
+    res.json(cards.options(req.locationId, { amount: num(req.query.amount), store: String(req.query.store || '') }));
+  });
+
+  // A cashback movement not tied to a purchase (e.g. a bonus credited by the store).
+  r.post('/cashback', checkLocation, (req, res) => {
+    const date = !badDate(req.body.date) ? req.body.date : todayStr();
+    try {
+      const row = cards.checkCashback(req.locationId, { ...req.body }, Number(req.body.amount) || 0, null);
+      db.prepare(`INSERT INTO cashback_transactions (location_id, account_id, type, amount, rate, date, note) VALUES (?,?,?,?,?,?,?)`)
+        .run(req.locationId, row.account_id, row.type, row.amount, row.rate, date, String(req.body.note || '').trim() || null);
+      res.json({ ok: true });
+    } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+  });
+  r.delete('/cashback/:id', checkLocation, (req, res) => {
+    const c = db.prepare('SELECT * FROM cashback_transactions WHERE id = ? AND location_id = ?').get(Number(req.params.id), req.locationId);
+    if (!c) return res.status(404).json({ error: 'No encontrado' });
+    if (c.entry_id) return res.status(409).json({ error: 'Este cashback va con una compra; edítalo desde la compra.' });
+    db.prepare('DELETE FROM cashback_transactions WHERE id = ?').run(c.id);
+    res.json({ ok: true });
   });
 
   // Manual balance correction: sets the balance to the value given by

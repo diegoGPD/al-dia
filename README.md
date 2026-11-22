@@ -104,6 +104,21 @@ Tests: `node scripts/gerente-tests.js`.
 
 **Refresh all cards** (Settings → Loyalty) re-sends every wallet pass: it bumps every customer's `updated_at`, pings each registered Apple device through APNs and rewrites each Google object, so passes already on phones pick up a new program name, card art or reward text. Use it after any change to those.
 
+## Account types: credit cards and cashback
+
+`accounts` has three types (column `type`; NULL = debit, so every account from before is debit and untouched):
+- **debit** — cash, banks, delivery apps. As before.
+- **credit** — bank, limit, cut day (día de corte), pay-by day. Charges are the costs tagged to the card; paying the card is a **transfer** from a bank into it. Shows owed, remaining (limit − owed), this cycle's usage, next cut and next payment. A purchase on the cut date is in the closing cycle; the day after starts the next. Cut day 31 clamps to the month's last day.
+- **cashback** — a store monedero with its own balance and an optional usual %.
+
+Credit and cashback accounts can be **shared** across sucursales: one row per sucursal with the same `card_group`; limit, owed and balance add up across them, and name/terms are edited once for all.
+
+**Cashback** (`cashback_transactions`, tied to a one-off or a compra): *earn* adds to the monedero (flat or % of the purchase; a % follows the purchase if its total is edited); *redeem R* on a purchase of T paid with account P charges P only T − R and takes R from the monedero. A purchase can also be paid entirely from a monedero. **The cost is always recorded at full price** in its own table, so `calc.summary()` and profit never see cashback — it only moves balances (`calc.accountMovement`). Every write that touches a monedero (new, edit, delete, a removed earn) is refused if any monedero would end below zero; nothing is clamped. Recurring costs can't be paid from a monedero.
+
+**Recommendation (first pass):** in every payment selector, credit cards show ⭐ *más crédito libre* (most limit − owed − this purchase, when there is more than one card), ⚠️ at 80% used, ⛔ if this purchase goes over; monederos show *gana X%* (⭐ when the store matches the supplier) and *saldo* when ≥ $100. Gerente screens (tablet, /compra, /go) get the badges only — never limits or balances.
+
+Tests: `node scripts/accounts-tests.js`. Migration dry run: `scripts/accounts-migration-dryrun.js` (snapshot with the old code, snapshot after with the new, compare every row and every account/period total).
+
 ## Inventario (insumos + compras)
 Purchase-side cost tracking: what was bought, how much, at what price per kg / litro / pieza. No recipes, yields, counts or stock — `cantidad_base` is stored on every line so those can be built on top later.
 

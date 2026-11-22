@@ -289,6 +289,39 @@ for (const table of ['variable_costs', 'oneoff_costs', 'recurring_costs']) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN account_id INTEGER REFERENCES accounts(id)`);
   }
 }
+// ---- Account types: debit (NULL = every account created before this), credit
+// cards and cashback balances. Additive only: existing rows and every
+// account_id link stay exactly as they are.
+for (const [col, ddl] of [
+  ['type', 'TEXT'],                 // NULL/'debit' | 'credit' | 'cashback'
+  ['issuer', 'TEXT'],               // bank or store
+  ['credit_limit', 'REAL'],
+  ['cut_day', 'INTEGER'],           // día de corte, 1–31 (clamped to month end)
+  ['due_day', 'INTEGER'],           // día límite de pago
+  ['cashback_rate', 'REAL'],        // default % earned into a cashback account
+  ['card_group', 'TEXT']            // same value on rows in several sucursales = one shared card / monedero
+]) {
+  if (!hasColumn('accounts', col)) db.exec(`ALTER TABLE accounts ADD COLUMN ${col} ${ddl}`);
+}
+// Cashback earned into, or redeemed from, a cashback account — optionally
+// tied to the purchase it came with. Costs stay at full price in their own
+// tables (one ledger); this only moves account balances.
+db.exec(`CREATE TABLE IF NOT EXISTS cashback_transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  type TEXT NOT NULL CHECK (type IN ('earn','redeem')),
+  amount REAL NOT NULL CHECK (amount > 0),
+  rate REAL,                        -- % used when earned by percentage (snapshot)
+  entry_type TEXT CHECK (entry_type IN ('oneoff','compra')),
+  entry_id INTEGER,
+  date TEXT NOT NULL,
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_cashback_acc ON cashback_transactions(account_id);
+CREATE INDEX IF NOT EXISTS idx_cashback_entry ON cashback_transactions(entry_type, entry_id);`);
+
 // Wallet identifiers configured in-app (env vars still win if set).
 if (!hasColumn('loyalty_config', 'pass_type_id')) {
   db.exec(`ALTER TABLE loyalty_config ADD COLUMN pass_type_id TEXT;

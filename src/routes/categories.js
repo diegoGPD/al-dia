@@ -3,6 +3,8 @@
 const { db } = require('../db');
 const { requireOwner, checkLocation } = require('../auth');
 const { num, bool01 } = require('../lib/parse');
+const crypto = require('node:crypto');
+const cards = require('../money/cards');
 
 const CAT_TABLES = {
   revenue: 'revenue_categories',
@@ -44,9 +46,28 @@ module.exports = (r) => {
         .run(req.locationId, name,
           ['labor', 'occupancy'].includes(req.body.benchmark_tag) ? req.body.benchmark_tag : null, pos);
     } else if (req.params.group === 'accounts') {
-      result = db.prepare(
-        `INSERT INTO accounts (location_id, name, opening_balance, position) VALUES (?,?,?,?)`)
-        .run(req.locationId, name, num(req.body.opening_balance), pos);
+      // Credit and cashback accounts may be shared with other sucursales: one
+      // row per sucursal, same card_group, so limit/usage/balance add up.
+      let f;
+      try { f = cards.accountFields(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+      const shareWith = f.type && Array.isArray(req.body.share_location_ids)
+        ? [...new Set(req.body.share_location_ids.map(Number))].filter(id => id !== req.locationId && req.user.locationIds.includes(id))
+        : [];
+      const group = shareWith.length ? crypto.randomBytes(8).toString('hex') : null;
+      const ins = db.prepare(
+        `INSERT INTO accounts (location_id, name, opening_balance, position, type, issuer, credit_limit, cut_day, due_day, cashback_rate, card_group)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+      // A card's "saldo usado" is debt: stored as a negative opening balance.
+      const opening = f.type === 'credit' ? -Math.abs(num(req.body.opening_balance)) : num(req.body.opening_balance);
+      db.exec('BEGIN');
+      try {
+        result = ins.run(req.locationId, name, opening, pos, f.type, f.issuer, f.credit_limit, f.cut_day, f.due_day, f.cashback_rate, group);
+        for (const loc of shareWith) {
+          const p2 = db.prepare('SELECT COALESCE(MAX(position),0)+1 p FROM accounts WHERE location_id = ?').get(loc).p;
+          ins.run(loc, name, 0, p2, f.type, f.issuer, f.credit_limit, f.cut_day, f.due_day, f.cashback_rate, group);
+        }
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
     } else {
       result = db.prepare(
         `INSERT INTO revenue_categories (location_id, name, commission_percent, commission_invoiced, position) VALUES (?,?,?,?,?)`)
@@ -85,10 +106,23 @@ module.exports = (r) => {
             : cat.benchmark_tag,
           id);
     } else if (req.params.group === 'accounts') {
-      db.prepare(`UPDATE accounts SET name=?, opening_balance=? WHERE id=?`)
-        .run(name,
-          req.body.opening_balance !== undefined ? num(req.body.opening_balance) : cat.opening_balance,
-          id);
+      let f;
+      try { f = cards.accountFields(req.body, cat); } catch (e) { return res.status(400).json({ error: e.message }); }
+      if ((cat.type || null) !== f.type && cards.typeOf(cat) === 'cashback' &&
+          db.prepare('SELECT COUNT(*) c FROM cashback_transactions WHERE account_id = ?').get(id).c)
+        return res.status(409).json({ error: 'Este monedero ya tiene movimientos de cashback; no se puede cambiar de tipo.' });
+      const opening = req.body.opening_balance !== undefined
+        ? (f.type === 'credit' ? -Math.abs(num(req.body.opening_balance)) : num(req.body.opening_balance))
+        : cat.opening_balance;
+      db.exec('BEGIN');
+      try {
+        db.prepare(`UPDATE accounts SET name=?, opening_balance=? WHERE id=?`).run(name, opening, id);
+        // Name and card terms are the same on every sucursal's row of a shared card.
+        const rows = cat.card_group ? db.prepare('SELECT id FROM accounts WHERE card_group = ?').all(cat.card_group).map(r => r.id) : [id];
+        const upd = db.prepare(`UPDATE accounts SET name=?, type=?, issuer=?, credit_limit=?, cut_day=?, due_day=?, cashback_rate=? WHERE id=?`);
+        for (const rid of rows) upd.run(name, f.type, f.issuer, f.credit_limit, f.cut_day, f.due_day, f.cashback_rate, rid);
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
     } else {
       db.prepare(`UPDATE revenue_categories SET name=?, commission_percent=?, commission_invoiced=? WHERE id=?`)
         .run(name,
@@ -111,7 +145,10 @@ module.exports = (r) => {
         (SELECT COUNT(*) FROM variable_costs WHERE account_id = ?1) +
         (SELECT COUNT(*) FROM oneoff_costs WHERE account_id = ?1) +
         (SELECT COUNT(*) FROM recurring_costs WHERE account_id = ?1) +
-        (SELECT COUNT(*) FROM transfers WHERE from_account_id = ?1 OR to_account_id = ?1) c`
+        (SELECT COUNT(*) FROM transfers WHERE from_account_id = ?1 OR to_account_id = ?1) +
+        (SELECT COUNT(*) FROM compras WHERE account_id = ?1) +
+        (SELECT COUNT(*) FROM account_adjustments WHERE account_id = ?1) +
+        (SELECT COUNT(*) FROM cashback_transactions WHERE account_id = ?1) c`
     };
     const used = db.prepare(refs[req.params.group]).get(id).c > 0;
     if (used) db.prepare(`UPDATE ${table} SET active = 0 WHERE id = ? AND location_id = ?`).run(id, req.locationId);

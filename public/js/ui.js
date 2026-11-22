@@ -139,5 +139,92 @@ App.ui = (() => {
     });
   }
 
-  return { isOwner, qLoc, modal, periodBar, bindPeriodBar, fetchDashboard, periodQuery, trendChart, moveDayDialog };
+  // ---- payment accounts ----------------------------------------------------
+  // /accounts/options gives every account grouped by type with first-pass
+  // recommendation badges. accountOptions() renders a <select>'s options.
+  const accountsFor = (amount = 0, store = '') =>
+    api(`/accounts/options?${qLoc()}&amount=${Number(amount) || 0}&store=${encodeURIComponent(store || '')}`);
+  const badgeText = a => (a.badges || []).map(b => b.text).join(' · ');
+  function accountOptions(opts, selected, { types = ['debit', 'credit', 'cashback'], blank = '—' } = {}) {
+    const sel = Number(selected) || null;
+    return (blank !== null ? `<option value="">${esc(blank)}</option>` : '') + opts.groups.filter(g => types.includes(g.type)).map(g =>
+      `<optgroup label="${esc(g.label)}">${g.accounts.map(a =>
+        `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}${badgeText(a) ? ' — ' + esc(badgeText(a)) : ''}</option>`).join('')}</optgroup>`).join('');
+  }
+
+  /* Payment + cashback for a single purchase (one-off forms). Renders into
+     `el`; `amountInput` is the form's amount field (badges follow it).
+     initial: { account_id, cashback: { type, account_id, amount, rate } | null }
+     .value() → { account_id, cashback } ready for the API. */
+  function payWidget(el, opts, { amountInput = null, initial = {} } = {}) {
+    const byId = id => opts.accounts.find(a => a.id === Number(id));
+    const st = { main: null, mode: null, rest: null, amount: '', percent: '' };
+    const cb = initial.cashback;
+    if (cb) {
+      st.main = cb.account_id; st.mode = cb.type; st.rest = initial.account_id || null;
+      if (cb.rate) st.percent = String(cb.rate); else st.amount = String(cb.amount);
+    } else if (initial.account_id && byId(initial.account_id) && byId(initial.account_id).type === 'cashback') {
+      st.main = initial.account_id; st.mode = 'redeem';          // paid entirely from the monedero
+      st.amount = amountInput ? amountInput.value : '';
+    } else st.main = initial.account_id || null;
+
+    function draw() {
+      const main = byId(st.main);
+      const isCb = main && main.type === 'cashback';
+      el.innerHTML = `
+        <label>Paid from <span class="hint">(optional)</span>
+          <select class="pw-main">${accountOptions(opts, st.main)}</select></label>
+        ${isCb ? `<div class="pw-cb card" style="margin:6px 0 10px;padding:10px">
+          <div class="quick-actions" style="margin:0 0 8px">
+            <button type="button" class="btn tiny ${st.mode === 'earn' ? 'primary' : ''}" data-mode="earn">Earn cashback</button>
+            <button type="button" class="btn tiny ${st.mode === 'redeem' ? 'primary' : ''}" data-mode="redeem">Redeem cashback</button>
+          </div>
+          ${st.mode === 'earn' ? `<div class="row2">
+              <label>Amount earned<input class="pw-amt" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.amount)}" placeholder="$"></label>
+              <label>…or % of the purchase<input class="pw-pct" type="number" inputmode="decimal" step="any" min="0" max="100" value="${esc(st.percent || (st.amount ? '' : (main.rate || main.cashback && main.cashback.rate || '')))}" placeholder="%"></label></div>
+            <label>Paid with<select class="pw-rest">${accountOptions(opts, st.rest, { types: ['debit', 'credit'] })}</select></label>`
+          : st.mode === 'redeem' ? `
+            <label>Cashback used${main.cashback ? ` <span class="hint">(balance ${money(main.cashback.balance)})</span>` : ''}
+              <input class="pw-amt" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.amount)}" placeholder="$"></label>
+            <label>The rest paid with <span class="hint">(leave empty if the cashback covers it all)</span>
+              <select class="pw-rest">${accountOptions(opts, st.rest, { types: ['debit', 'credit'] })}</select></label>`
+          : '<div class="hint">Earning cashback on this purchase, or using its balance to pay?</div>'}
+        </div>` : ''}`;
+      el.querySelector('.pw-main').onchange = e => { st.main = Number(e.target.value) || null; st.mode = null; draw(); };
+      el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { st.mode = b.dataset.mode; draw(); });
+      const amt = el.querySelector('.pw-amt'), pct = el.querySelector('.pw-pct'), rest = el.querySelector('.pw-rest');
+      if (amt) amt.oninput = () => { st.amount = amt.value; if (pct && amt.value) { pct.value = ''; st.percent = ''; } };
+      if (pct) { if (pct.value && !st.percent && !st.amount) st.percent = pct.value;
+        pct.oninput = () => { st.percent = pct.value; if (pct.value && amt) { amt.value = ''; st.amount = ''; } }; }
+      if (rest) rest.onchange = () => { st.rest = Number(rest.value) || null; };
+    }
+    // Badges depend on the purchase amount: refresh them as it changes.
+    let t = null;
+    if (amountInput) amountInput.addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(async () => { try { opts = await accountsFor(amountInput.value); draw(); } catch { /* keep the old badges */ } }, 450);
+    });
+    draw();
+    return {
+      value() {
+        const main = byId(st.main);
+        if (!main || main.type !== 'cashback') return { account_id: st.main || null, cashback: null };
+        if (!st.mode) throw new Error('Choose "Earn cashback" or "Redeem cashback".');
+        const total = amountInput ? Number(amountInput.value) || 0 : 0;
+        if (st.mode === 'earn') {
+          const c = { type: 'earn', account_id: main.id };
+          if (st.percent) c.percent = Number(st.percent); else c.amount = Number(st.amount);
+          return { account_id: st.rest || null, cashback: c };
+        }
+        const r = Number(st.amount) || 0;
+        // Whole purchase from the monedero: it is the payer; no separate redemption.
+        if (!st.rest && (!r || Math.abs(r - total) < 0.005)) return { account_id: main.id, cashback: null };
+        if (!st.rest && r < total) throw new Error('Choose which account paid the rest.');
+        return { account_id: st.rest || null, cashback: { type: 'redeem', account_id: main.id, amount: r } };
+      }
+    };
+  }
+
+  return { isOwner, qLoc, modal, periodBar, bindPeriodBar, fetchDashboard, periodQuery, trendChart, moveDayDialog,
+    accountsFor, accountOptions, payWidget };
 })();

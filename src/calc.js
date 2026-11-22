@@ -404,7 +404,21 @@ function accountMovement(locationId, start, end) {
     const amt = dailyRate(it) * overlapDays(it, start, end);
     if (amt > 0) recOut[it.account_id] = (recOut[it.account_id] || 0) + amt;
   }
-  return { revIn, varOut, oneOut, recOut, trIn, trOut, adj };
+  // Cashback. Earn: money into the cashback account. Redeem R on a purchase of
+  // T paid with account P: the cashback account pays R and P only T − R, so R
+  // moves from P's "out" to the cashback account's. The cost itself stays T in
+  // its own table — profit never sees cashback.
+  const cbIn = {}, cbOut = {};
+  for (const c of db.prepare(
+    `SELECT ct.account_id, ct.type, ct.amount,
+            CASE ct.entry_type WHEN 'oneoff' THEN (SELECT account_id FROM oneoff_costs WHERE id = ct.entry_id)
+                               WHEN 'compra' THEN (SELECT account_id FROM compras WHERE id = ct.entry_id) END payer
+       FROM cashback_transactions ct WHERE ct.location_id = ? AND ct.date BETWEEN ? AND ?`).all(locationId, start, end)) {
+    if (c.type === 'earn') { cbIn[c.account_id] = (cbIn[c.account_id] || 0) + c.amount; continue; }
+    cbOut[c.account_id] = (cbOut[c.account_id] || 0) + c.amount;
+    if (c.payer) oneOut[c.payer] = (oneOut[c.payer] || 0) - c.amount;
+  }
+  return { revIn, varOut, oneOut, recOut, trIn, trOut, adj, cbIn, cbOut };
 }
 
 function accountsView(locationId, start, end) {
@@ -415,13 +429,13 @@ function accountsView(locationId, start, end) {
 
   const rows = accounts.map(a => {
     const g = (m) => m[a.id] || 0;
-    const moneyIn = g(period.revIn) + g(period.trIn);
-    const moneyOut = g(period.varOut) + g(period.oneOut) + g(period.recOut) + g(period.trOut);
-    const priorNet = (g(prior.revIn) + g(prior.trIn) + g(prior.adj)) -
-      (g(prior.varOut) + g(prior.oneOut) + g(prior.recOut) + g(prior.trOut));
+    const moneyIn = g(period.revIn) + g(period.trIn) + g(period.cbIn);
+    const moneyOut = g(period.varOut) + g(period.oneOut) + g(period.recOut) + g(period.trOut) + g(period.cbOut);
+    const priorNet = (g(prior.revIn) + g(prior.trIn) + g(prior.adj) + g(prior.cbIn)) -
+      (g(prior.varOut) + g(prior.oneOut) + g(prior.recOut) + g(prior.trOut) + g(prior.cbOut));
     const adjustment = g(period.adj);
     return {
-      id: a.id, name: a.name, opening_balance: a.opening_balance,
+      id: a.id, name: a.name, opening_balance: a.opening_balance, type: a.type || 'debit', card_group: a.card_group,
       moneyIn, moneyOut, net: moneyIn - moneyOut + adjustment, adjustment,
       balance: a.opening_balance + priorNet + (moneyIn - moneyOut) + adjustment
     };
@@ -430,9 +444,12 @@ function accountsView(locationId, start, end) {
   // Anything not tagged to an account, so totals always tie out with the dashboard.
   const sum = summary(locationId, start, end);
   const taggedIn = rows.reduce((s, r) => s + (period.revIn[r.id] || 0), 0);
+  // A redemption moves part of a cost from its payer to the cashback account,
+  // so it stays "tagged" — and on an untagged purchase, R is now tagged too.
   const taggedOut = Object.values(period.varOut).reduce((s, v) => s + v, 0) +
     Object.values(period.oneOut).reduce((s, v) => s + v, 0) +
-    Object.values(period.recOut).reduce((s, v) => s + v, 0);
+    Object.values(period.recOut).reduce((s, v) => s + v, 0) +
+    Object.values(period.cbOut).reduce((s, v) => s + v, 0);
   // Commissions are never account-tagged (the platforms deduct them before
   // paying out) and scheduled team cost isn't paid from an account here either.
   const costsExclCommissions = sum.costs.total - sum.costs.commissions - sum.costs.labor;
@@ -520,6 +537,6 @@ function verifyPeriodConsistency(locationId, start, end) {
 
 module.exports = {
   summary, breakEven, trend, benchmarks, verifyPeriodConsistency,
-  dailyRate, overlapDays, recurringForRange, accountsView,
+  dailyRate, overlapDays, recurringForRange, accountsView, accountMovement,
   laborForRange, laborMaps, reconciliationAdjustment
 };

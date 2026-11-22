@@ -77,3 +77,10 @@ label.f { display: block; font-weight: 700; font-size: 15px; margin: 12px 0 6px;
 #toast { position: fixed; left: 50%; top: 70px; transform: translateX(-50%); background: #1d2420; color: #fff; padding: 12px 18px;
   border-radius: 12px; font-weight: 700; display: none; z-index: 30; max-width: 92vw; text-align: center; }
 #toast.bad { background: var(--red); } #toast.show { display: block; }
+
+/* Recommendation badges on payment chips (no amounts: badges only). */
+.bdg { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 7px; margin-left: 4px; background: #eef3f1; color: #5b6b65; vertical-align: middle; }
+.chip.on .bdg { background: rgba(255,255,255,.25); color: inherit; }
+.bdg.best { background: #e3f4ea; color: #1a7f5a; }
+.bdg.warn { background: #fff4d6; color: #8a6100; }
+.bdg.over { background: #fde7e4; color: #c0392b; }

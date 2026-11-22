@@ -3,7 +3,8 @@
 (() => {
   const { api, state, registerRoute, nav, render, loadMe,
           money, money2, pct, esc, fmtDate, fmtRange, today, addDays, addMonths, toast } = App;
-  const { isOwner, qLoc, modal, periodBar, bindPeriodBar, fetchDashboard, moveDayDialog, trendChart } = App.ui;
+  const { isOwner, qLoc, modal, periodBar, bindPeriodBar, fetchDashboard, moveDayDialog, trendChart,
+          accountsFor, accountOptions, payWidget } = App.ui;
 
   // ======================================================================
   // Log hub
@@ -60,7 +61,7 @@
         <details id="accSplit" ${hasAccSplit ? 'open' : ''}>
           <summary>Where did the money land? (optional)</summary>
           <div class="cat-rows">
-            ${cats.accounts.map(a => `
+            ${cats.accounts.filter(a => !a.type || a.type === 'debit').map(a => `
               <label class="cat-row">${esc(a.name)}
                 <input type="number" inputmode="decimal" step="any" min="0" data-acc="${a.id}"
                   class="acc-item" value="${accByAcc[a.id] ?? ''}" placeholder="0"></label>`).join('')}
@@ -175,8 +176,7 @@
                   value="${value}" placeholder="${suggested !== null ? suggested : '0'}"
                   ${suggested !== null ? `data-suggest="${suggested}"` : ''}>
                 <select class="cost-acc" aria-label="Paid from">
-                  <option value="">Paid from…</option>
-                  ${d.accounts.map(a => `<option value="${a.id}" ${ex && ex.account_id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+                  ${accountOptions(d.accountOptions, ex && ex.account_id, { blank: 'Paid from…' })}
                 </select>
               </div>
               ${suggested !== null && !ex ? `<button type="button" class="btn tiny use-suggest">Use suggestion: ${money(suggested)}</button>` : ''}
@@ -231,17 +231,14 @@
       api(`/oneoff?${qLoc()}&start=${addDays(start, -60)}&end=${today()}`),
       api(`/categories?${qLoc()}`)
     ]);
+    const accName = id => (cats.accounts.find(a => a.id === id) || {}).name;
     return `
       <h2 class="page-title">One-off costs</h2>
       <form id="oneoffForm" class="card">
         <label>Date<input type="date" name="date" value="${today()}" max="${today()}" required></label>
         <label>What was it?<input name="description" required placeholder="Fridge repair, health permit…"></label>
-        <div class="row2">
-          <label>Amount<input type="number" inputmode="decimal" step="any" min="0.01" name="amount" required placeholder="0"></label>
-          <label>Paid from <span class="hint">(optional)</span>
-            <select name="account_id"><option value="">—</option>
-              ${cats.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
-        </div>
+        <label>Amount<input type="number" inputmode="decimal" step="any" min="0.01" name="amount" required placeholder="0"></label>
+        <div id="ooPay"></div>
         <label>What kind of cost? <span class="hint">(so it counts in the right place)</span>
           <select name="category_id">
             <option value="">Unusual / doesn't fit a category</option>
@@ -253,9 +250,9 @@
       ${list.length ? `<div class="card">
         <div class="card-title">Recent one-offs</div>
         ${list.map(o => `
-          <div class="list-row" data-oneoff='${esc(JSON.stringify({ id: o.id, date: o.date, description: o.description, amount: o.amount, invoiced: o.invoiced, account_id: o.account_id, category_id: o.category_id }))}'>
+          <div class="list-row" data-oneoff='${esc(JSON.stringify({ id: o.id, date: o.date, description: o.description, amount: o.amount, invoiced: o.invoiced, account_id: o.account_id, category_id: o.category_id, cashback: o.cashback }))}'>
             <div><strong>${esc(o.description)}</strong>${o.category_name ? ` <span class="pill good">${esc(o.category_name)}</span>` : ''}
-              <div class="hint">${fmtDate(o.date)} · ${o.invoiced ? 'Invoiced' : 'Not invoiced'}${o.logged_by ? ' · by ' + esc(o.logged_by) : ''}${o.receipt ? ` · <a href="/api/oneoff/${o.id}/receipt" target="_blank">📎 receipt</a>` : ''}</div></div>
+              <div class="hint">${fmtDate(o.date)} · ${o.invoiced ? 'Invoiced' : 'Not invoiced'}${o.account_id && accName(o.account_id) ? ' · ' + esc(accName(o.account_id)) : ''}${o.cashback ? ` · ${o.cashback.type === 'earn' ? '+' : '−'}${money(o.cashback.amount)} cashback (${esc(accName(o.cashback.account_id) || '')})` : ''}${o.logged_by ? ' · by ' + esc(o.logged_by) : ''}${o.receipt ? ` · <a href="/api/oneoff/${o.id}/receipt" target="_blank">📎 receipt</a>` : ''}</div></div>
             <div class="list-right">${money(o.amount)}
               ${o.es_compra ? '<span class="pill" title="Línea de una compra de inventario">🧾 compra</span>' : `
               <button class="icon-btn edit-oneoff" aria-label="Edit">✎</button>
@@ -264,16 +261,21 @@
       </div>` : ''}`;
   });
 
-  registerRoute('oneoff_bind', (app) => {
-    app.querySelector('#oneoffForm').onsubmit = async (e) => {
+  registerRoute('oneoff_bind', async (app) => {
+    const form = app.querySelector('#oneoffForm');
+    let pay = null;
+    accountsFor().then(opts => { pay = payWidget(app.querySelector('#ooPay'), opts, { amountInput: form.querySelector('[name=amount]') }); })
+      .catch(() => {});
+    form.onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
       try {
+        const p = pay ? pay.value() : { account_id: null, cashback: null };
         await api('/oneoff', { method: 'POST', body: {
           location_id: state.locationId, date: f.get('date'),
           description: f.get('description'), amount: Number(f.get('amount')),
           invoiced: f.get('invoiced') === 'on',
-          account_id: Number(f.get('account_id')) || null,
+          account_id: p.account_id, cashback: p.cashback,
           category_id: Number(f.get('category_id')) || null } });
         toast('Cost saved'); render();
       } catch (err) { toast(err.message, true); }
@@ -285,18 +287,14 @@
     });
     app.querySelectorAll('.edit-oneoff').forEach(b => b.onclick = async () => {
       const o = JSON.parse(b.closest('.list-row').dataset.oneoff);
-      const cats = await api(`/categories?${qLoc()}`);
+      const [cats, opts] = await Promise.all([api(`/categories?${qLoc()}`), accountsFor(o.amount)]);
       modal(`
         <h3>Edit one-off cost</h3>
         <form id="ooEdit">
           <label>Date<input type="date" name="date" value="${o.date}" max="${today()}" required></label>
           <label>What was it?<input name="description" value="${esc(o.description)}" required></label>
-          <div class="row2">
-            <label>Amount<input type="number" inputmode="decimal" step="any" min="0.01" name="amount" value="${o.amount}" required></label>
-            <label>Paid from
-              <select name="account_id"><option value="">—</option>
-                ${cats.accounts.map(a => `<option value="${a.id}" ${o.account_id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
-          </div>
+          <label>Amount<input type="number" inputmode="decimal" step="any" min="0.01" name="amount" value="${o.amount}" required></label>
+          <div id="ooEditPay"></div>
           <label>What kind of cost?
             <select name="category_id">
               <option value="">Unusual / doesn't fit a category</option>
@@ -309,14 +307,17 @@
           </div>
         </form>`, (wrap, close) => {
         wrap.querySelector('[data-close]').onclick = close;
+        const pay = payWidget(wrap.querySelector('#ooEditPay'), opts,
+          { amountInput: wrap.querySelector('[name=amount]'), initial: { account_id: o.account_id, cashback: o.cashback } });
         wrap.querySelector('#ooEdit').onsubmit = async e => {
           e.preventDefault();
           const f = new FormData(e.target);
           try {
+            const p = pay.value();
             await api(`/oneoff/${o.id}?${qLoc()}`, { method: 'PUT', body: {
               location_id: state.locationId, date: f.get('date'), description: f.get('description'),
               amount: Number(f.get('amount')), invoiced: f.get('invoiced') === 'on',
-              account_id: Number(f.get('account_id')) || null,
+              account_id: p.account_id, cashback: p.cashback,
               category_id: Number(f.get('category_id')) || null } });
             close(); toast('Saved'); render();
           } catch (err) { toast(err.message, true); }
@@ -330,8 +331,8 @@
   // ======================================================================
   registerRoute('recurring', async () => {
     if (!isOwner()) return '<div class="card">Only the owner can manage recurring costs.</div>';
-    const [recs, cats] = await Promise.all([
-      api(`/recurring?${qLoc()}`), api(`/categories?${qLoc()}`)
+    const [recs, cats, accOpts] = await Promise.all([
+      api(`/recurring?${qLoc()}`), api(`/categories?${qLoc()}`), accountsFor()
     ]);
     const items = recs.active || [], ended = recs.ended || [];
     const dailyTotal = items.reduce((s, i) => s + i.daily, 0);
@@ -367,8 +368,7 @@
         </div>
         <div class="row2">
           <label>Paid from <span class="hint">(optional)</span>
-            <select name="account_id"><option value="">—</option>
-              ${cats.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+            <select name="account_id">${accountOptions(accOpts, null, { types: ['debit', 'credit'] })}</select></label>
           <label>Starts counting from
             <input type="date" name="start_date" value="${today()}" required></label>
         </div>
@@ -491,7 +491,7 @@
     });
     app.querySelectorAll('.edit-rec').forEach(b => b.onclick = async () => {
       const it = JSON.parse(b.closest('.list-row').dataset.rec);
-      const cats = await api(`/categories?${qLoc()}`);
+      const [cats, accOpts] = await Promise.all([api(`/categories?${qLoc()}`), accountsFor()]);
       modal(`
         <h3>Edit recurring cost</h3>
         <form id="recEdit">
@@ -510,8 +510,7 @@
           </div>
           <div class="row2">
             <label>Paid from
-              <select name="account_id"><option value="">—</option>
-                ${cats.accounts.map(a => `<option value="${a.id}" ${it.account_id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+              <select name="account_id">${accountOptions(accOpts, it.account_id, { types: ['debit', 'credit'] })}</select></label>
             <label>Starts counting from<input type="date" name="start_date" value="${it.start_date}" required></label>
           </div>
           <label class="inv-toggle big"><input type="checkbox" name="ongoing" id="recEditOngoing" ${it.end_date ? '' : 'checked'}>Ongoing (no end date)</label>
