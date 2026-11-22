@@ -140,11 +140,11 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   chk('now removing the earn is fine', [200, 65], [r.status, bal(MTY, heb)]);
   await owner('PUT', `/oneoff/${superId}`, { location_id: MTY, cashback: { type: 'earn', account_id: heb, percent: 2 } });
 
-  console.log('== profit is the same with and without cashback ==');
+  console.log('== earned cashback never changes profit ==');
   const sumAfter = calc.summary(MTY, today, today);
   const costsAdded = 2000 + 300;                              // Súper (edited to 2000) + Súper 2; Súper 3 deleted
   chk('costs are counted at full price', true, near(sumBefore.costs.total + costsAdded, sumAfter.costs.total));
-  chk('profit is unchanged by cashback (costs alone move it)', true, near(sumAfter.profit, sumBefore.profit - costsAdded));
+  chk('earning cashback adds no profit (costs alone move it)', true, near(sumAfter.profit, sumBefore.profit - costsAdded));
   const v0 = calc.accountsView(MTY, today, today);
   const taggedCosts = v0.accounts.reduce((s, a) => s + a.moneyOut, 0) - 1500;   // minus the card-payment transfer
   chk('tagged out + unassigned = costs (cashback moves money, never adds cost)', true, near(taggedCosts + v0.unassigned.moneyOut, v0.totals.costs));
@@ -243,7 +243,8 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   const spentEarn = q1(`SELECT id FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ?`, oldBuy).id;
   r = await owner('DELETE', `/cashback/${spentEarn}${L}`);
   chk('deleting an earn that was already spent is refused', [400, 1], [r.status, q1('SELECT COUNT(*) c FROM cashback_transactions WHERE id = ?', spentEarn).c]);
-  chk('profit untouched by any of it', true, near(calc.summary(MTY, past, past).costs.total, 800));
+  const sp = calc.summary(MTY, past, past);
+  chk('that day: purchases 800 at full price, 20 used = discount → costs 780', [800, 20, 780], [sp.costs.gross, sp.costs.cashbackUsed, sp.costs.total]);
 
   console.log('== one purchase can earn AND use cashback ==');
   // fresh monedero so the numbers are easy to follow
@@ -285,6 +286,43 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
     cashback: [{ type: 'earn', account_id: costco, amount: 4 }, { type: 'redeem', account_id: costco, amount: 10 }] });
   chk('/go with earn + use', [200, 2], [r.status, q1(`SELECT COUNT(*) c FROM cashback_transactions WHERE entry_id = (SELECT id FROM oneoff_costs WHERE description = 'go-both')`).c]);
   chk('ledger agrees', [], inv.ledgerDrift());
+
+  console.log('== used cashback lowers that day\'s costs (its own line); earned does not ==');
+  const D = addDays(today, -40);
+  const cashT = q1(`SELECT id FROM accounts WHERE location_id = ? AND name = 'Cash'`, TRC).id;
+  const bankT = q1(`SELECT id FROM accounts WHERE location_id = ? AND name = 'Bank 1'`, TRC).id;
+  const LT = `?location=${TRC}`;
+  const sor = (await owner('POST', `/categories/accounts${LT}`, { location_id: TRC, name: 'Soriana', type: 'cashback', opening_balance: 1000 })).json.id;
+  const sor2 = (await owner('POST', `/categories/accounts${LT}`, { location_id: TRC, name: 'Soriana 2', type: 'cashback', opening_balance: 1000 })).json.id;
+  await owner('POST', '/oneoff', { location_id: TRC, date: D, description: 'A earn', amount: 1000, invoiced: false, account_id: cashT,
+    cashback: { type: 'earn', account_id: sor, amount: 50 } });                                         // used 0
+  await owner('POST', '/oneoff', { location_id: TRC, date: D, description: 'B redeem', amount: 400, invoiced: true, account_id: bankT,
+    cashback: { type: 'redeem', account_id: sor, amount: 100 } });                                      // used 100
+  await owner('POST', '/oneoff', { location_id: TRC, date: D, description: 'C all monedero', amount: 150, invoiced: false, account_id: sor }); // used 150
+  await owner('POST', '/cashback', { location_id: TRC, account_id: sor, type: 'redeem', amount: 30, date: D, note: 'corrección' });      // used 0 (no purchase)
+  const catT = q1('SELECT id FROM variable_cost_categories WHERE location_id = ? ORDER BY position LIMIT 1', TRC).id;
+  r = await owner('PUT', '/costs/day', { location_id: TRC, date: D, rows: [{ category_id: catT, amount: 80, invoiced: false, account_id: sor }] }); // used 80
+  chk('daily cost paid from a monedero', 200, r.status);
+  inv.saveCompra({ locationId: TRC, userId: 1, name: 'Diego' }, { client_uid: 'cb-trc', account_id: sor, fecha: D,
+    lineas: [{ insumo_id: q1(`SELECT id FROM insumos WHERE nombre='Pollo'`).id, cantidad: 1, total: 300 }],
+    cashback: { type: 'redeem', account_id: sor2, amount: 50 } });                                     // used 250 + 50 = 300, not 350
+  const sd = calc.summary(TRC, D, D);
+  chk('gross = every purchase at full price', 1930, Math.round(sd.costs.gross * 100) / 100);
+  chk('cashback used = 100 + 150 + 80 + 300 (earn and the correction excluded)', 630, Math.round(sd.costs.cashbackUsed * 100) / 100);
+  chk('costs = gross − cashback used', 1300, Math.round(sd.costs.total * 100) / 100);
+  chk('profit goes up by exactly the cashback used', true, near(sd.profit, -1300));
+  chk('categories stay at full price (food etc. not discounted)', true, near(sd.costs.variable + sd.costs.oneoff, 1930));
+  chk('invoiced split is of the purchases at full price', true, near(sd.invoiced.total + sd.invoiced.notInvoiced, 1930));
+  const tr = calc.trend(TRC, D, 1);
+  chk('daily trend shows the same discounted day', true, near(tr[tr.length - 1].costs, 1300));
+  chk('period total = sum of its days', true, calc.verifyPeriodConsistency(TRC, addDays(D, -2), addDays(D, 2)).ok);
+  const be = calc.breakEven(TRC, D, D, sd);
+  chk('break-even works from the discounted costs', true, near(be.spentExCommissions, 1300));
+  const vT = calc.accountsView(TRC, D, D);
+  chk('accounts still tie out (they move the full price)', true,
+    near(vT.accounts.reduce((s2, a) => s2 + a.moneyOut, 0) + vT.unassigned.moneyOut, vT.totals.costs));
+  r = (await owner('GET', `/dashboard${LT}&granularity=day&date=${D}`)).json;
+  chk('dashboard reports the same profit', true, near(r.current.profit, -1300));
 
   console.log('== accounts page carries card status ==');
   const v = (await owner('GET', `/accounts-view${L}&granularity=day`)).json;

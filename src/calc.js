@@ -119,6 +119,33 @@ function reconciliationAdjustment(locationId, start, end) {
 }
 
 // ---------- period summary ----------
+// ---------- cashback used (a discount on that day's costs) ----------
+// What a monedero paid towards purchases, by the purchase's date: a
+// redemption attached to a purchase, plus purchases paid from a monedero
+// (minus any redemption on them from another monedero, so nothing counts
+// twice). It lowers that day's costs as its own line — the purchases
+// themselves stay at full price in their categories and benchmarks.
+// Earned cashback never counts; an unattached "used" (a correction) has no
+// cost to discount and doesn't either.
+function cashbackUsedByDay(locationId, start, end) {
+  const out = {};
+  const add = rows => { for (const r of rows) if (r.a) out[r.d] = (out[r.d] || 0) + r.a; };
+  const redeemOn = (type, idCol) => `COALESCE((SELECT SUM(ct.amount) FROM cashback_transactions ct
+      WHERE ct.entry_type = '${type}' AND ct.entry_id = ${idCol} AND ct.type = 'redeem'), 0)`;
+  add(db.prepare(`SELECT date d, SUM(amount) a FROM cashback_transactions
+      WHERE location_id = ? AND type = 'redeem' AND entry_id IS NOT NULL AND date BETWEEN ? AND ? GROUP BY date`).all(locationId, start, end));
+  add(db.prepare(`SELECT o.date d, SUM(o.amount - ${redeemOn('oneoff', 'o.id')}) a
+      FROM oneoff_costs o JOIN accounts acc ON acc.id = o.account_id
+      WHERE acc.type = 'cashback' AND o.location_id = ? AND o.date BETWEEN ? AND ?
+        AND NOT EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id) GROUP BY o.date`).all(locationId, start, end));
+  add(db.prepare(`SELECT c.fecha d, SUM((SELECT COALESCE(SUM(total_linea),0) FROM compra_lineas WHERE compra_id = c.id) - ${redeemOn('compra', 'c.id')}) a
+      FROM compras c JOIN accounts acc ON acc.id = c.account_id
+      WHERE acc.type = 'cashback' AND c.location_id = ? AND c.fecha BETWEEN ? AND ? GROUP BY c.fecha`).all(locationId, start, end));
+  add(db.prepare(`SELECT vc.date d, SUM(vc.amount) a FROM variable_costs vc JOIN accounts acc ON acc.id = vc.account_id
+      WHERE acc.type = 'cashback' AND vc.location_id = ? AND vc.date BETWEEN ? AND ? GROUP BY vc.date`).all(locationId, start, end));
+  return out;
+}
+
 function summary(locationId, start, end) {
   const revenue = db.prepare(
     `SELECT COALESCE(SUM(total),0) t FROM revenue_entries
@@ -172,7 +199,9 @@ function summary(locationId, start, end) {
   const commissionsEstimated = commissions;
   const commissionsFinal = commissions + recon.total;
 
-  const totalCosts = variable + commissionsFinal + oneoff + rec.total + labor;
+  const grossCosts = variable + commissionsFinal + oneoff + rec.total + labor;
+  const cashbackUsed = Object.values(cashbackUsedByDay(locationId, start, end)).reduce((s, v) => s + v, 0);
+  const totalCosts = grossCosts - cashbackUsed;
   const profit = revenue - totalCosts;
   // Scheduled labor counts as not-invoiced spend.
   const invoicedTotal = variableInvoiced + commissionsInvoiced + oneoffInvoiced + rec.invoiced;
@@ -195,6 +224,8 @@ function summary(locationId, start, end) {
       recurring: rec.total, recurringByCategory: rec.byCategory,
       oneoff, oneoffItems: oneoffRows,
       labor,
+      cashbackUsed,          // discount: already subtracted from total
+      gross: grossCosts,     // before the cashback discount
       total: totalCosts
     },
     // Both scheduled labor AND labor-tagged recurring costs present = payroll
@@ -203,7 +234,7 @@ function summary(locationId, start, end) {
     laborRecurring: rec.byTag.labor || 0,
     invoiced: {
       total: invoicedTotal,
-      notInvoiced: totalCosts - invoicedTotal,
+      notInvoiced: grossCosts - invoicedTotal,     // of the purchases at full price
       variable: variableInvoiced,
       commissions: commissionsInvoiced,
       recurring: rec.invoiced,
@@ -363,6 +394,7 @@ function trend(locationId, endDate, days = 30) {
   const cm = Object.fromEntries(commRows.map(r => [r.date, r.a]));
   const labor = laborMaps(locationId, start, endDate);
   const items = recurringItems(locationId);
+  const cbUsed = cashbackUsedByDay(locationId, start, endDate);
 
   const out = [];
   for (let i = 0; i < days; i++) {
@@ -371,7 +403,7 @@ function trend(locationId, endDate, days = 30) {
       .filter(it => it.start_date <= date && (!it.end_date || it.end_date >= date))
       .reduce((s, it) => s + dailyRate(it), 0);
     const revenue = rev[date] || 0;
-    const costs = (vc[date] || 0) + (cm[date] || 0) + (oo[date] || 0) + recDay + labor.onDay(date);
+    const costs = (vc[date] || 0) + (cm[date] || 0) + (oo[date] || 0) + recDay + labor.onDay(date) - (cbUsed[date] || 0);
     out.push({ date, revenue, costs, profit: revenue - costs });
   }
   return out;
@@ -410,10 +442,13 @@ function accountMovement(locationId, start, end) {
   // its own table — profit never sees cashback.
   const cbIn = {}, cbOut = {};
   for (const c of db.prepare(
-    `SELECT ct.account_id, ct.type, ct.amount,
+    `SELECT ct.account_id, ct.type, ct.amount, ct.entry_type,
             CASE ct.entry_type WHEN 'oneoff' THEN (SELECT account_id FROM oneoff_costs WHERE id = ct.entry_id)
                                WHEN 'compra' THEN (SELECT account_id FROM compras WHERE id = ct.entry_id) END payer
        FROM cashback_transactions ct WHERE ct.location_id = ? AND ct.date BETWEEN ? AND ?`).all(locationId, start, end)) {
+    // Not tied to a purchase (a store bonus, a correction): it is a balance
+    // correction, like account_adjustments — not money from a sale or spend.
+    if (!c.entry_type) { adj[c.account_id] = (adj[c.account_id] || 0) + (c.type === 'earn' ? c.amount : -c.amount); continue; }
     if (c.type === 'earn') { cbIn[c.account_id] = (cbIn[c.account_id] || 0) + c.amount; continue; }
     cbOut[c.account_id] = (cbOut[c.account_id] || 0) + c.amount;
     if (c.payer) oneOut[c.payer] = (oneOut[c.payer] || 0) - c.amount;
@@ -452,7 +487,9 @@ function accountsView(locationId, start, end) {
     Object.values(period.cbOut).reduce((s, v) => s + v, 0);
   // Commissions are never account-tagged (the platforms deduct them before
   // paying out) and scheduled team cost isn't paid from an account here either.
-  const costsExclCommissions = sum.costs.total - sum.costs.commissions - sum.costs.labor;
+  // Accounts move the full price of each purchase (part of it out of a
+  // monedero), so the tie-out uses costs before the cashback discount.
+  const costsExclCommissions = sum.costs.gross - sum.costs.commissions - sum.costs.labor;
   return {
     accounts: rows,
     unassigned: {
@@ -537,6 +574,6 @@ function verifyPeriodConsistency(locationId, start, end) {
 
 module.exports = {
   summary, breakEven, trend, benchmarks, verifyPeriodConsistency,
-  dailyRate, overlapDays, recurringForRange, accountsView, accountMovement,
+  dailyRate, overlapDays, recurringForRange, accountsView, accountMovement, cashbackUsedByDay,
   laborForRange, laborMaps, reconciliationAdjustment
 };

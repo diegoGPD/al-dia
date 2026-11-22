@@ -138,7 +138,7 @@ module.exports = (r) => {
     ins.monthToDate = {
       revenue: mtd.revenue, profit: mtd.profit, netMargin: mtd.netMargin,
       variable: mtd.costs.variable, commissions: mtd.costs.commissions,
-      recurring: mtd.costs.recurring, oneoff: mtd.costs.oneoff,
+      recurring: mtd.costs.recurring, oneoff: mtd.costs.oneoff, cashbackUsed: mtd.costs.cashbackUsed,
       dayOfMonth: Number(today.slice(8, 10)), daysInMonth: Number(b.end.slice(8, 10))
     };
     res.json(ins);

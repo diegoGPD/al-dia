@@ -19,7 +19,8 @@
     const d = await fetchDashboard();
     const c = d.current;
     const inv = c.invoiced;
-    const invPct = c.costs.total > 0 ? inv.total / c.costs.total : 0;
+    const gross = c.costs.gross ?? c.costs.total;            // purchases at full price
+    const invPct = gross > 0 ? inv.total / gross : 0;
 
     const catRows = (obj, isMap) => {
       const entries = isMap
@@ -34,7 +35,7 @@
     };
 
     const typeBar = (label, amount, cls) => {
-      const w = c.costs.total > 0 ? amount / c.costs.total * 100 : 0;
+      const w = gross > 0 ? amount / gross * 100 : 0;
       return `<div class="type-row"><span>${label}</span><strong>${money(amount)}</strong></div>
         <div class="progress slim"><div class="progress-fill ${cls}" style="width:${w}%"></div></div>`;
     };
@@ -49,6 +50,8 @@
         ${typeBar('Day-to-day (food, supplies…)', c.costs.variable, 'var')}
         ${typeBar('Channel commissions (apps, cards…)', c.costs.commissions, 'comm')}
         ${typeBar('One-offs', c.costs.oneoff, 'one')}
+        ${c.costs.cashbackUsed > 0.005 ? `<div class="type-row"><span>Cashback usado (descuento)</span><strong class="pos">−${money(c.costs.cashbackUsed)}</strong></div>
+          <div class="hint">Lo que pagaron los monederos: baja el costo del día en que se usó. Las compras siguen contando completas en su categoría.</div>` : ''}
         ${c.laborDoubleCount ? `<div class="hint" style="margin-top:8px">⚠ You have payroll in recurring costs <em>and</em> a team schedule — that may count labor twice. If the schedule is your real payroll, delete the recurring payroll item (it still works as the budget line on the Team page).</div>` : ''}
       </div>
       <div class="card">
@@ -303,7 +306,7 @@
               <span class="acc-balance">${money(c.cashback.balance)}</span></div>
             <div class="acc-move hint">${c.issuer ? esc(c.issuer) + ' · ' : ''}${c.cashback.rate ? `usually ${c.cashback.rate}% back` : 'cashback balance'}</div>
           </div>`).join('')}
-        <div class="hint">Card charges are the costs tagged to it; pay the card with a transfer from a bank. Cashback never changes profit: the cost is always counted in full.</div>
+        <div class="hint">Card charges are the costs tagged to it; pay the card with a transfer from a bank. Cashback used lowers that day's costs (line "Cashback usado" on Costs); cashback earned doesn't change profit.</div>
         ${d.cards.some(c => c.type === 'cashback') ? `
           <button class="btn" id="addCashback" style="margin-top:10px">+ Registrar cashback</button>
           <div class="hint">¿Se olvidó registrar lo que se ganó o se usó? Regístralo en su fecha, en la compra a la que pertenece.</div>

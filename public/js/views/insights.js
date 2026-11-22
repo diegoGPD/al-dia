@@ -74,7 +74,7 @@
       <details class="card" open>
         <summary class="card-title">What-if simulator</summary>
         <div class="whatif" data-rev="${mtd.revenue}" data-var="${mtd.variable}" data-comm="${mtd.commissions}"
-          data-rec="${mtd.recurring}" data-one="${mtd.oneoff}" data-dom="${mtd.dayOfMonth}">
+          data-rec="${mtd.recurring}" data-one="${mtd.oneoff}" data-cb="${mtd.cashbackUsed || 0}" data-dom="${mtd.dayOfMonth}">
           <label>Price change: <strong id="wiPriceVal">0%</strong>
             <input type="range" id="wiPrice" min="-15" max="15" value="0" step="1"></label>
           <label>Day-to-day cost change (food, supplies…): <strong id="wiVarVal">0%</strong>
@@ -221,7 +221,7 @@
     if (wi) {
       const base = {
         rev: Number(wi.dataset.rev), vc: Number(wi.dataset.var), comm: Number(wi.dataset.comm),
-        rec: Number(wi.dataset.rec), one: Number(wi.dataset.one)
+        rec: Number(wi.dataset.rec), one: Number(wi.dataset.one), cb: Number(wi.dataset.cb) || 0
       };
       const els = ['wiPrice', 'wiVar', 'wiRec'].map(id => app.querySelector('#' + id));
       const calcWi = () => {
@@ -235,9 +235,9 @@
         const vc2 = base.vc * (1 + varP / 100);            // food cost change
         // extra monthly recurring, prorated to the days elapsed this month
         const rec2 = base.rec + recExtra * ((Number(wi.dataset.dom) || 30) / 30.4);
-        const profit2 = rev2 - vc2 - rev2 * commRatio - rec2 - base.one;
+        const profit2 = rev2 - vc2 - rev2 * commRatio - rec2 - base.one + base.cb;   // cashback used is a discount
         const margin2 = profit2 / rev2;
-        const baseProfit = base.rev - base.vc - base.comm - base.rec - base.one;
+        const baseProfit = base.rev - base.vc - base.comm - base.rec - base.one + base.cb;
         const ratio2 = (vc2 + rev2 * commRatio) / rev2;
         const be2 = ratio2 < 0.99 ? (rec2 + base.one) / (1 - ratio2) : null;
         app.querySelector('#wiResult').innerHTML =
