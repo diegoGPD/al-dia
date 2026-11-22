@@ -170,7 +170,7 @@ function publicRoutes(r) {
   const ownToday = (req) => db.prepare(
     `SELECT o.id, o.amount, o.description, o.category_id, o.account_id, o.receipt IS NOT NULL has_receipt,
             c.name category_name, a.name account_name,
-            (SELECT json_object('type', ct.type, 'account_id', ct.account_id, 'amount', ct.amount, 'rate', ct.rate)
+            (SELECT json_group_array(json_object('type', ct.type, 'account_id', ct.account_id, 'amount', ct.amount, 'rate', ct.rate))
                FROM cashback_transactions ct WHERE ct.entry_type = 'oneoff' AND ct.entry_id = o.id) cashback
        FROM oneoff_costs o
        LEFT JOIN variable_cost_categories c ON c.id = o.category_id
@@ -179,7 +179,7 @@ function publicRoutes(r) {
         AND NOT EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id)   -- purchases are edited as purchases
       ORDER BY o.id DESC`)
     .all(req.tablet.location_id, req.gerente.id, todayStr())
-    .map(o => ({ ...o, cashback: o.cashback ? JSON.parse(o.cashback) : null }));
+    .map(o => ({ ...o, cashback: JSON.parse(o.cashback || '[]') }));
 
   r.get('/g/expenses', g, (req, res) => {
     const loc = req.tablet.location_id;
@@ -221,15 +221,14 @@ function publicRoutes(r) {
     const f = expenseFields(req);
     if (f.error) return res.status(400).json({ error: f.error });
     const id = withCashback(res, () => {
-    const cb = cards.checkCashback(req.tablet.location_id, req.body.cashback || null, f.amount, f.acc ? f.acc.id : null);
     const id = Number(db.prepare(
       `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, account_id, category_id,
          logged_by, gerente_id, tablet_id) VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(req.tablet.location_id, todayStr(), f.description, f.amount,
         f.cat && f.cat.default_invoiced ? 1 : 0, f.acc ? f.acc.id : null, f.cat ? f.cat.id : null,
         req.gerente.name, req.gerente.id, req.tablet.id).lastInsertRowid);
-    cards.saveFor('oneoff', id, todayStr(), cb);
-    cards.assertNoOverdraw([f.acc && f.acc.id, cb && cb.account_id]);
+    cards.applyToEntry('oneoff', id, { locationId: req.tablet.location_id, date: todayStr(), total: f.amount,
+      payerId: f.acc ? f.acc.id : null, spec: req.body.cashback || null });
     return id;
     });
     if (id === null) return;
@@ -246,14 +245,10 @@ function publicRoutes(r) {
     const f = expenseFields(req);
     if (f.error) return res.status(400).json({ error: f.error });
     const ok = withCashback(res, () => {
-      const old = cards.existingFor('oneoff', own.id);
-      const spec = req.body.cashback !== undefined ? req.body.cashback
-        : old ? { type: old.type, account_id: old.account_id, amount: old.rate ? undefined : old.amount, percent: old.rate ?? undefined } : null;
-      const cb = cards.checkCashback(req.tablet.location_id, spec, f.amount, f.acc ? f.acc.id : null);
       db.prepare('UPDATE oneoff_costs SET amount = ?, description = ?, category_id = ?, account_id = ? WHERE id = ?')
         .run(f.amount, f.description, f.cat ? f.cat.id : null, f.acc ? f.acc.id : null, own.id);
-      cards.saveFor('oneoff', own.id, todayStr(), cb);
-      cards.assertNoOverdraw([f.acc && f.acc.id, cb && cb.account_id, old && old.account_id]);
+      cards.applyToEntry('oneoff', own.id, { locationId: req.tablet.location_id, date: todayStr(), total: f.amount,
+        payerId: f.acc ? f.acc.id : null, spec: req.body.cashback });
       return true;
     });
     if (!ok) return;

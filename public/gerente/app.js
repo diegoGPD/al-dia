@@ -391,7 +391,7 @@
 
   // ======================================================== 2. EXPENSE =====
   let exp = null;                               // form state survives re-renders
-  const blankExp = () => ({ id: null, amount: '', category_id: null, account_id: null, note: '', photo: null, cb: null });
+  const blankExp = () => ({ id: null, amount: '', category_id: null, account_id: null, note: '', photo: null, earn: null, redeem: null });
   // Payment chips grouped by type with badges (no balances on the tablet), and
   // a monedero: earn cashback on this purchase, or use its balance to pay.
   const GRUPO = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito' };
@@ -403,21 +403,23 @@
       if (g.length) h += `<div class="hint" style="margin:6px 0 4px">${GRUPO[t]}</div><div class="chips">${g.map(a =>
         `<button class="chip ${exp.account_id === a.id ? 'on' : ''}" data-act="xAcc" data-id="${a.id}">${esc(a.name)} ${badges(a)}</button>`).join('')}</div>`;
     }
+    // A purchase can earn cashback AND use a monedero's balance: two switches.
     const mon = m.accounts.filter(a => a.type === 'cashback');
     if (mon.length) {
-      h += `<label class="f">Monedero (cashback)</label><div class="chips">${mon.map(a =>
-        `<button class="chip ${exp.cb && exp.cb.account_id === a.id ? 'on' : ''}" data-act="xCb" data-id="${a.id}">${esc(a.name)} ${badges(a)}</button>`).join('')}</div>`;
-      if (exp.cb) {
-        const a = mon.find(x => x.id === exp.cb.account_id) || {};
-        h += `<div class="row" style="margin-top:8px">
-            <button class="btn ${exp.cb.type === 'earn' ? 'primary' : ''}" data-act="xCbType" data-t="earn">Ganar cashback</button>
-            <button class="btn ${exp.cb.type === 'redeem' ? 'primary' : ''}" data-act="xCbType" data-t="redeem">Usar saldo</button></div>`;
-        if (exp.cb.type === 'earn') h += `<div class="row" style="margin-top:8px">
-            <input class="in" id="xCbAmt" inputmode="decimal" placeholder="$ ganado" value="${esc(exp.cb.amount || '')}">
-            <input class="in" id="xCbPct" inputmode="decimal" placeholder="%" value="${esc(exp.cb.percent ?? (exp.cb.amount ? '' : a.rate || ''))}"></div>`;
-        if (exp.cb.type === 'redeem') h += `<input class="in" id="xCbAmt" inputmode="decimal" placeholder="$ saldo que se usa" value="${esc(exp.cb.amount || '')}" style="margin-top:8px">
-            <p class="hint">El resto se paga con la cuenta marcada arriba. Si el monedero paga todo, no marques otra.</p>`;
+      h += `<label class="f">Monedero (cashback)</label><div class="row">
+          <button class="btn ${exp.earn ? 'primary' : ''}" data-act="xCbOn" data-k="earn">${exp.earn ? '✓ ' : '+ '}Ganó cashback</button>
+          <button class="btn ${exp.redeem ? 'primary' : ''}" data-act="xCbOn" data-k="redeem">${exp.redeem ? '✓ ' : '+ '}Usó saldo</button></div>`;
+      const monChips = k => mon.length > 1 ? `<div class="chips" style="margin-top:6px">${mon.map(a =>
+        `<button class="chip ${exp[k].account_id === a.id ? 'on' : ''}" data-act="xCbAcc" data-k="${k}" data-id="${a.id}">${esc(a.name)} ${badges(a)}</button>`).join('')}</div>` : '';
+      if (exp.earn) {
+        const a = mon.find(x => x.id === exp.earn.account_id) || {};
+        h += `<div class="hint" style="margin-top:10px">Ganó</div>${monChips('earn')}<div class="row" style="margin-top:6px">
+            <input class="in" id="xEarnAmt" inputmode="decimal" placeholder="$ ganado" value="${esc(exp.earn.amount || '')}">
+            <input class="in" id="xEarnPct" inputmode="decimal" placeholder="%" value="${esc(exp.earn.percent ?? (exp.earn.amount ? '' : a.rate || ''))}"></div>`;
       }
+      if (exp.redeem) h += `<div class="hint" style="margin-top:10px">Usó</div>${monChips('redeem')}
+          <input class="in" id="xRedAmt" inputmode="decimal" placeholder="$ saldo que se usó" value="${esc(exp.redeem.amount || '')}" style="margin-top:6px">
+          <p class="hint">El resto se paga con la cuenta marcada arriba. Si el monedero pagó todo, no marques otra.</p>`;
     }
     return h;
   }
@@ -465,10 +467,11 @@
     const a = document.getElementById('xAmount'), n = document.getElementById('xNote'), f = document.getElementById('xFile');
     a.oninput = () => { exp.amount = a.value; };
     n.oninput = () => { exp.note = n.value; };
-    const ca = document.getElementById('xCbAmt'), cp = document.getElementById('xCbPct');
-    if (ca) ca.oninput = () => { exp.cb.amount = ca.value; if (cp && ca.value) { cp.value = ''; exp.cb.percent = ''; } };
-    if (cp) { if (cp.value && exp.cb.percent === undefined && !exp.cb.amount) exp.cb.percent = cp.value;
-      cp.oninput = () => { exp.cb.percent = cp.value; if (cp.value && ca) { ca.value = ''; exp.cb.amount = ''; } }; }
+    const ea = document.getElementById('xEarnAmt'), ep = document.getElementById('xEarnPct'), ra = document.getElementById('xRedAmt');
+    if (ea) ea.oninput = () => { exp.earn.amount = ea.value; if (ep && ea.value) { ep.value = ''; exp.earn.percent = ''; } };
+    if (ep) { if (ep.value && exp.earn.percent === undefined && !exp.earn.amount) exp.earn.percent = ep.value;
+      ep.oninput = () => { exp.earn.percent = ep.value; if (ep.value && ea) { ea.value = ''; exp.earn.amount = ''; } }; }
+    if (ra) ra.oninput = () => { exp.redeem.amount = ra.value; };
     if (!exp.id && !exp.amount) a.focus();
     // Shrink the photo on the tablet: a 12 MP ticket is 4 MB, this is ~150 KB.
     f.onchange = () => {
@@ -487,36 +490,45 @@
   };
   ACT.xCat = el => { exp.category_id = Number(el.dataset.id); render(); };
   ACT.xAcc = el => { const id = Number(el.dataset.id); exp.account_id = exp.account_id === id ? null : id; render(); };
-  ACT.xCb = el => { const id = Number(el.dataset.id); exp.cb = exp.cb && exp.cb.account_id === id ? null : { account_id: id, type: null }; render(); };
-  ACT.xCbType = el => { exp.cb.type = el.dataset.t; render(); };
+  ACT.xCbOn = el => {
+    const k = el.dataset.k, mon = S.p.meta.accounts.filter(a => a.type === 'cashback');
+    exp[k] = exp[k] ? null : { account_id: mon.length === 1 ? mon[0].id : null, amount: '' };
+    render();
+  };
+  ACT.xCbAcc = el => { exp[el.dataset.k].account_id = Number(el.dataset.id); render(); };
   ACT.xPhoto = () => document.getElementById('xFile').click();
   ACT.xNoPhoto = () => { exp.photo = null; render(); };
   ACT.xCancel = () => { exp = blankExp(); render(); };
   ACT.xEdit = el => {
     const x = S.p.meta.mine.find(m => m.id === Number(el.dataset.id)); if (!x) return;
-    const paidByMon = !x.cashback && x.account_id && (S.p.meta.accounts.find(a => a.id === x.account_id) || {}).type === 'cashback';
+    const cbs = x.cashback || [], e = cbs.find(c => c.type === 'earn'), r = cbs.find(c => c.type === 'redeem');
+    const paidByMon = x.account_id && (S.p.meta.accounts.find(a => a.id === x.account_id) || {}).type === 'cashback';
     exp = { id: x.id, amount: String(x.amount), category_id: x.category_id || 0, account_id: paidByMon ? null : x.account_id || null,
       note: x.description && x.description !== x.category_name && x.description !== 'Otro gasto' ? x.description : '', photo: null,
-      cb: x.cashback ? { account_id: x.cashback.account_id, type: x.cashback.type, amount: x.cashback.rate ? '' : String(x.cashback.amount), percent: x.cashback.rate ? String(x.cashback.rate) : undefined }
-        : paidByMon ? { account_id: x.account_id, type: 'redeem', amount: String(x.amount) } : null };
+      earn: e ? { account_id: e.account_id, amount: e.rate ? '' : String(e.amount), percent: e.rate ? String(e.rate) : undefined } : null,
+      redeem: r ? { account_id: r.account_id, amount: String(r.amount) } : paidByMon ? { account_id: x.account_id, amount: String(x.amount) } : null };
     render(); window.scrollTo(0, 0);
   };
   ACT.xSave = async el => {
     const amount = Number(String(exp.amount).replace(/[$,\s]/g, ''));
     if (!(amount > 0)) return toast('Escribe el monto.', true);
     if (exp.category_id === null) return toast('Elige una categoría.', true);
-    let account_id = exp.account_id, cashback = null;
-    if (exp.cb) {
-      if (!exp.cb.type) return toast('Elige "Ganar cashback" o "Usar saldo".', true);
-      if (exp.cb.type === 'earn') {
-        cashback = { type: 'earn', account_id: exp.cb.account_id };
-        if (exp.cb.percent) cashback.percent = Number(exp.cb.percent); else cashback.amount = Number(String(exp.cb.amount).replace(/[$,\s]/g, ''));
-      } else {
-        const r = Number(String(exp.cb.amount || '').replace(/[$,\s]/g, '')) || 0;
-        if (!account_id && (!r || Math.abs(r - amount) < 0.005)) account_id = exp.cb.account_id;      // the monedero pays it all
-        else if (!account_id) return toast('Marca con qué cuenta se pagó el resto.', true);
-        else cashback = { type: 'redeem', account_id: exp.cb.account_id, amount: r };
-      }
+    let account_id = exp.account_id;
+    const cashback = [], n = v => Number(String(v ?? '').replace(/[$,\s]/g, '')) || 0;
+    if (exp.earn) {
+      if (!exp.earn.account_id) return toast('Elige en qué monedero se ganó.', true);
+      const c = { type: 'earn', account_id: exp.earn.account_id };
+      if (exp.earn.percent) c.percent = n(exp.earn.percent); else if (n(exp.earn.amount) > 0) c.amount = n(exp.earn.amount);
+      else return toast('Escribe cuánto cashback se ganó ($ o %).', true);
+      cashback.push(c);
+    }
+    if (exp.redeem) {
+      if (!exp.redeem.account_id) return toast('Elige de qué monedero se usó.', true);
+      const r = n(exp.redeem.amount);
+      if (!(r > 0)) return toast('Escribe cuánto saldo se usó.', true);
+      if (!account_id && Math.abs(r - amount) < 0.005) account_id = exp.redeem.account_id;      // the monedero paid it all
+      else if (!account_id) return toast('Marca con qué cuenta se pagó el resto.', true);
+      else cashback.push({ type: 'redeem', account_id: exp.redeem.account_id, amount: r });
     }
     el.disabled = true;
     const body = { amount, category_id: exp.category_id || null, account_id, cashback, note: exp.note, receipt_base64: exp.photo || undefined };

@@ -154,49 +154,51 @@ App.ui = (() => {
 
   /* Payment + cashback for a single purchase (one-off forms). Renders into
      `el`; `amountInput` is the form's amount field (badges follow it).
-     initial: { account_id, cashback: { type, account_id, amount, rate } | null }
-     .value() → { account_id, cashback } ready for the API. */
+     A purchase can earn cashback AND use a monedero's balance at once, so the
+     two are independent switches under "Paid from".
+     initial: { account_id, cashback: [{ type, account_id, amount, rate }] }
+     .value() → { account_id, cashback: [...] } ready for the API. */
   function payWidget(el, opts, { amountInput = null, initial = {} } = {}) {
-    const byId = id => opts.accounts.find(a => a.id === Number(id));
-    const st = { main: null, mode: null, rest: null, amount: '', percent: '' };
-    const cb = initial.cashback;
-    if (cb) {
-      st.main = cb.account_id; st.mode = cb.type; st.rest = initial.account_id || null;
-      if (cb.rate) st.percent = String(cb.rate); else st.amount = String(cb.amount);
-    } else if (initial.account_id && byId(initial.account_id) && byId(initial.account_id).type === 'cashback') {
-      st.main = initial.account_id; st.mode = 'redeem';          // paid entirely from the monedero
-      st.amount = amountInput ? amountInput.value : '';
-    } else st.main = initial.account_id || null;
-
+    const mons = () => opts.accounts.filter(a => a.type === 'cashback');
+    const list = Array.isArray(initial.cashback) ? initial.cashback : initial.cashback ? [initial.cashback] : [];
+    const init = t => { const c = list.find(x => x.type === t); return c ? { on: true, account_id: c.account_id,
+      amount: c.rate ? '' : String(c.amount), percent: c.rate ? String(c.rate) : '' } : { on: false, account_id: null, amount: '', percent: '' }; };
+    const st = { payer: initial.account_id || null, earn: init('earn'), redeem: init('redeem') };
+    const monOptions = sel => mons().map(m => `<option value="${m.id}" ${m.id === sel ? 'selected' : ''}>${esc(m.name)}${badgeText(m) ? ' — ' + esc(badgeText(m)) : ''}</option>`).join('');
     function draw() {
-      const main = byId(st.main);
-      const isCb = main && main.type === 'cashback';
+      const ms = mons();
+      for (const k of ['earn', 'redeem']) if (st[k].on && !st[k].account_id && ms.length) st[k].account_id = ms[0].id;
+      const rate = id => { const m = ms.find(x => x.id === Number(id)); return m ? (m.rate || (m.cashback && m.cashback.rate) || '') : ''; };
       el.innerHTML = `
         <label>Paid from <span class="hint">(optional)</span>
-          <select class="pw-main">${accountOptions(opts, st.main)}</select></label>
-        ${isCb ? `<div class="pw-cb card" style="margin:6px 0 10px;padding:10px">
-          <div class="quick-actions" style="margin:0 0 8px">
-            <button type="button" class="btn tiny ${st.mode === 'earn' ? 'primary' : ''}" data-mode="earn">Earn cashback</button>
-            <button type="button" class="btn tiny ${st.mode === 'redeem' ? 'primary' : ''}" data-mode="redeem">Redeem cashback</button>
-          </div>
-          ${st.mode === 'earn' ? `<div class="row2">
-              <label>Amount earned<input class="pw-amt" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.amount)}" placeholder="$"></label>
-              <label>…or % of the purchase<input class="pw-pct" type="number" inputmode="decimal" step="any" min="0" max="100" value="${esc(st.percent || (st.amount ? '' : (main.rate || main.cashback && main.cashback.rate || '')))}" placeholder="%"></label></div>
-            <label>Paid with<select class="pw-rest">${accountOptions(opts, st.rest, { types: ['debit', 'credit'] })}</select></label>`
-          : st.mode === 'redeem' ? `
-            <label>Cashback used${main.cashback ? ` <span class="hint">(balance ${money(main.cashback.balance)})</span>` : ''}
-              <input class="pw-amt" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.amount)}" placeholder="$"></label>
-            <label>The rest paid with <span class="hint">(leave empty if the cashback covers it all)</span>
-              <select class="pw-rest">${accountOptions(opts, st.rest, { types: ['debit', 'credit'] })}</select></label>`
-          : '<div class="hint">Earning cashback on this purchase, or using its balance to pay?</div>'}
+          <select class="pw-payer">${accountOptions(opts, st.payer)}</select></label>
+        ${ms.length ? `<div class="pw-cb" style="margin:2px 0 10px">
+          <label class="inv-toggle"><input type="checkbox" class="pw-on" data-k="earn" ${st.earn.on ? 'checked' : ''}>Earned cashback on this purchase</label>
+          ${st.earn.on ? `<div class="card" style="margin:4px 0 8px;padding:10px">
+            ${ms.length > 1 ? `<label>Into<select class="pw-acc" data-k="earn">${monOptions(st.earn.account_id)}</select></label>` : ''}
+            <div class="row2">
+              <label>Amount<input class="pw-amt" data-k="earn" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.earn.amount)}" placeholder="$"></label>
+              <label>…or % of the purchase<input class="pw-pct" type="number" inputmode="decimal" step="any" min="0" max="100" value="${esc(st.earn.percent || (st.earn.amount ? '' : rate(st.earn.account_id)))}" placeholder="%"></label></div></div>` : ''}
+          <label class="inv-toggle"><input type="checkbox" class="pw-on" data-k="redeem" ${st.redeem.on ? 'checked' : ''}>Used cashback to pay part of it</label>
+          ${st.redeem.on ? `<div class="card" style="margin:4px 0 8px;padding:10px">
+            ${ms.length > 1 ? `<label>From<select class="pw-acc" data-k="redeem">${monOptions(st.redeem.account_id)}</select></label>` : ''}
+            <label>Cashback used${(() => { const m = ms.find(x => x.id === st.redeem.account_id); return m && m.cashback ? ` <span class="hint">(balance ${money(m.cashback.balance)})</span>` : ''; })()}
+              <input class="pw-amt" data-k="redeem" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.redeem.amount)}" placeholder="$"></label>
+            <div class="hint">"Paid from" is the account that paid the rest. Leave it empty if the cashback paid it all.</div></div>` : ''}
         </div>` : ''}`;
-      el.querySelector('.pw-main').onchange = e => { st.main = Number(e.target.value) || null; st.mode = null; draw(); };
-      el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { st.mode = b.dataset.mode; draw(); });
-      const amt = el.querySelector('.pw-amt'), pct = el.querySelector('.pw-pct'), rest = el.querySelector('.pw-rest');
-      if (amt) amt.oninput = () => { st.amount = amt.value; if (pct && amt.value) { pct.value = ''; st.percent = ''; } };
-      if (pct) { if (pct.value && !st.percent && !st.amount) st.percent = pct.value;
-        pct.oninput = () => { st.percent = pct.value; if (pct.value && amt) { amt.value = ''; st.amount = ''; } }; }
-      if (rest) rest.onchange = () => { st.rest = Number(rest.value) || null; };
+      el.querySelector('.pw-payer').onchange = e => { st.payer = Number(e.target.value) || null; };
+      el.querySelectorAll('.pw-on').forEach(c => c.onchange = () => { st[c.dataset.k].on = c.checked; draw(); });
+      el.querySelectorAll('.pw-acc').forEach(c => c.onchange = () => { st[c.dataset.k].account_id = Number(c.value); draw(); });
+      el.querySelectorAll('.pw-amt').forEach(i => i.oninput = () => {
+        st[i.dataset.k].amount = i.value;
+        const pct = el.querySelector('.pw-pct');
+        if (i.dataset.k === 'earn' && i.value && pct) { pct.value = ''; st.earn.percent = ''; }
+      });
+      const pct = el.querySelector('.pw-pct');
+      if (pct) {
+        if (pct.value && !st.earn.percent && !st.earn.amount) st.earn.percent = pct.value;
+        pct.oninput = () => { st.earn.percent = pct.value; const a = el.querySelector('.pw-amt[data-k=earn]'); if (pct.value && a) { a.value = ''; st.earn.amount = ''; } };
+      }
     }
     // Badges depend on the purchase amount: refresh them as it changes.
     let t = null;
@@ -207,20 +209,24 @@ App.ui = (() => {
     draw();
     return {
       value() {
-        const main = byId(st.main);
-        if (!main || main.type !== 'cashback') return { account_id: st.main || null, cashback: null };
-        if (!st.mode) throw new Error('Choose "Earn cashback" or "Redeem cashback".');
         const total = amountInput ? Number(amountInput.value) || 0 : 0;
-        if (st.mode === 'earn') {
-          const c = { type: 'earn', account_id: main.id };
-          if (st.percent) c.percent = Number(st.percent); else c.amount = Number(st.amount);
-          return { account_id: st.rest || null, cashback: c };
+        let account_id = st.payer || null;
+        const cashback = [];
+        if (st.earn.on) {
+          const c = { type: 'earn', account_id: st.earn.account_id };
+          if (st.earn.percent) c.percent = Number(st.earn.percent);
+          else if (Number(st.earn.amount) > 0) c.amount = Number(st.earn.amount);
+          else throw new Error('Write how much cashback was earned (amount or %).');
+          cashback.push(c);
         }
-        const r = Number(st.amount) || 0;
-        // Whole purchase from the monedero: it is the payer; no separate redemption.
-        if (!st.rest && (!r || Math.abs(r - total) < 0.005)) return { account_id: main.id, cashback: null };
-        if (!st.rest && r < total) throw new Error('Choose which account paid the rest.');
-        return { account_id: st.rest || null, cashback: { type: 'redeem', account_id: main.id, amount: r } };
+        if (st.redeem.on) {
+          const r = Number(st.redeem.amount) || 0;
+          if (!(r > 0)) throw new Error('Write how much cashback was used.');
+          if (!account_id && Math.abs(r - total) < 0.005) account_id = st.redeem.account_id;   // the monedero paid it all
+          else if (!account_id) throw new Error('Choose in "Paid from" which account paid the rest.');
+          else cashback.push({ type: 'redeem', account_id: st.redeem.account_id, amount: r });
+        }
+        return { account_id, cashback };
       }
     };
   }

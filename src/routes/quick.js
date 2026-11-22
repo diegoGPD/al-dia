@@ -157,8 +157,8 @@ const locSel = document.getElementById('loc');
 if (locSel && savedLoc && [...locSel.options].some(o => o.value === savedLoc)) locSel.value = savedLoc;
 // ---- pagado con + cashback ----
 const curLoc = () => locSel ? Number(locSel.value) : META.locations[0].id;
-const PAY = { account_id: null, cb: null };   // cb: { type, account_id, amount, percent }
-const GROUP = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', cashback: 'Monederos (cashback)' };
+const PAY = { account_id: null, earn: null, redeem: null };   // a purchase can earn AND use cashback
+const GROUP = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito' };
 const hx = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function badgeHtml(a) { return (a.badges || []).map(b => '<span class="bdg ' + b.kind + '">' + hx(b.text) + '</span>').join(''); }
 function renderPay() {
@@ -168,35 +168,37 @@ function renderPay() {
   const chip = a => '<button type="button" class="chip' + (PAY.account_id === a.id ? ' on' : '') + '" data-pay="' + a.id + '">' + hx(a.name) + ' ' + badgeHtml(a) + '</button>';
   let h = '<div class="lbl">Pagado con</div>';
   for (const t of ['debit', 'credit']) {
-    const g = accs.filter(a => a.type === t);
+    const g = accs.filter(a => (a.type || 'debit') === t);
     if (g.length) h += '<div class="glbl">' + GROUP[t] + '</div><div class="chips">' + g.map(chip).join('') + '</div>';
   }
   const mon = accs.filter(a => a.type === 'cashback');
   if (mon.length) {
-    h += '<div class="glbl">' + GROUP.cashback + '</div><div class="chips">' + mon.map(a =>
-      '<button type="button" class="chip' + (PAY.cb && PAY.cb.account_id === a.id ? ' on' : '') + '" data-cb="' + a.id + '">' + hx(a.name) + ' ' + badgeHtml(a) + '</button>').join('') + '</div>';
-    if (PAY.cb) {
-      const a = mon.find(x => x.id === PAY.cb.account_id) || {};
-      h += '<div class="cbbox"><div class="chips">' +
-        '<button type="button" class="chip' + (PAY.cb.type === 'earn' ? ' on' : '') + '" data-cbt="earn">Ganar cashback</button>' +
-        '<button type="button" class="chip' + (PAY.cb.type === 'redeem' ? ' on' : '') + '" data-cbt="redeem">Usar saldo</button></div>';
-      if (PAY.cb.type === 'earn') h += '<div class="row2"><input id="cbAmt" type="number" inputmode="decimal" step="any" placeholder="$ monto" value="' + (PAY.cb.amount || '') + '">' +
-        '<span>o</span><input id="cbPct" type="number" inputmode="decimal" step="any" placeholder="%" value="' + (PAY.cb.percent ?? (a.rate || '')) + '"></div>';
-      if (PAY.cb.type === 'redeem') h += '<input id="cbAmt" type="number" inputmode="decimal" step="any" placeholder="$ saldo que se usa" value="' + (PAY.cb.amount || '') + '">' +
-        '<div class="hint" style="text-align:left">El resto se paga con la cuenta que elijas arriba.</div>';
-      h += '</div>';
+    h += '<div class="lbl">Monedero (cashback)</div><div class="chips">' +
+      '<button type="button" class="chip' + (PAY.earn ? ' on' : '') + '" data-on="earn">' + (PAY.earn ? '✓ ' : '+ ') + 'Ganó cashback</button>' +
+      '<button type="button" class="chip' + (PAY.redeem ? ' on' : '') + '" data-on="redeem">' + (PAY.redeem ? '✓ ' : '+ ') + 'Usó saldo</button></div>';
+    const monChips = k => mon.length > 1 ? '<div class="chips">' + mon.map(a =>
+      '<button type="button" class="chip' + (PAY[k].account_id === a.id ? ' on' : '') + '" data-k="' + k + '" data-mon="' + a.id + '">' + hx(a.name) + ' ' + badgeHtml(a) + '</button>').join('') + '</div>' : '';
+    if (PAY.earn) {
+      const a = mon.find(x => x.id === PAY.earn.account_id) || {};
+      h += '<div class="cbbox"><div class="glbl">Ganó</div>' + monChips('earn') + '<div class="row2"><input id="eAmt" type="number" inputmode="decimal" step="any" placeholder="$ ganado" value="' + hx(PAY.earn.amount || '') + '">' +
+        '<span>o</span><input id="ePct" type="number" inputmode="decimal" step="any" placeholder="%" value="' + hx(PAY.earn.percent ?? (PAY.earn.amount ? '' : (a.rate || ''))) + '"></div></div>';
     }
+    if (PAY.redeem) h += '<div class="cbbox"><div class="glbl">Usó</div>' + monChips('redeem') +
+      '<input id="rAmt" type="number" inputmode="decimal" step="any" placeholder="$ saldo que se usó" value="' + hx(PAY.redeem.amount || '') + '">' +
+      '<div class="hint" style="text-align:left">El resto se paga con la cuenta marcada arriba. Si el monedero pagó todo, no marques otra.</div></div>';
   }
   el.innerHTML = h;
   el.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { const id = Number(b.dataset.pay); PAY.account_id = PAY.account_id === id ? null : id; renderPay(); });
-  el.querySelectorAll('[data-cb]').forEach(b => b.onclick = () => { const id = Number(b.dataset.cb);
-    PAY.cb = PAY.cb && PAY.cb.account_id === id ? null : { type: null, account_id: id }; renderPay(); });
-  el.querySelectorAll('[data-cbt]').forEach(b => b.onclick = () => { PAY.cb.type = b.dataset.cbt; renderPay(); });
-  const amt = document.getElementById('cbAmt'), pct = document.getElementById('cbPct');
-  if (amt) amt.oninput = () => { PAY.cb.amount = amt.value; if (pct && amt.value) { pct.value = ''; PAY.cb.percent = ''; } };
-  if (pct) { pct.oninput = () => { PAY.cb.percent = pct.value; if (pct.value) { amt.value = ''; PAY.cb.amount = ''; } }; if (pct.value && PAY.cb.percent === undefined) PAY.cb.percent = pct.value; }
+  el.querySelectorAll('[data-on]').forEach(b => b.onclick = () => { const k = b.dataset.on;
+    PAY[k] = PAY[k] ? null : { account_id: mon.length === 1 ? mon[0].id : null, amount: '' }; renderPay(); });
+  el.querySelectorAll('[data-mon]').forEach(b => b.onclick = () => { PAY[b.dataset.k].account_id = Number(b.dataset.mon); renderPay(); });
+  const ea = document.getElementById('eAmt'), ep = document.getElementById('ePct'), ra = document.getElementById('rAmt');
+  if (ea) ea.oninput = () => { PAY.earn.amount = ea.value; if (ep && ea.value) { ep.value = ''; PAY.earn.percent = ''; } };
+  if (ep) { if (ep.value && PAY.earn.percent === undefined && !PAY.earn.amount) PAY.earn.percent = ep.value;
+    ep.oninput = () => { PAY.earn.percent = ep.value; if (ep.value && ea) { ea.value = ''; PAY.earn.amount = ''; } }; }
+  if (ra) ra.oninput = () => { PAY.redeem.amount = ra.value; };
 }
-if (locSel) locSel.addEventListener('change', () => { PAY.account_id = null; PAY.cb = null; renderPay(); });
+if (locSel) locSel.addEventListener('change', () => { PAY.account_id = null; PAY.earn = null; PAY.redeem = null; renderPay(); });
 renderPay();
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
@@ -205,12 +207,23 @@ document.getElementById('f').onsubmit = async (e) => {
   if (!selected) { err.textContent = 'Elige una categoría'; return; }
   const note = document.getElementById('note').value.trim();
   if (selected.name === 'Otro gasto' && !note) { err.textContent = 'Para "Otro gasto" escribe una nota'; return; }
-  let cashback = null;
-  if (PAY.cb) {
-    if (!PAY.cb.type) { err.textContent = 'Elige "Ganar cashback" o "Usar saldo"'; return; }
-    cashback = { type: PAY.cb.type, account_id: PAY.cb.account_id };
-    if (PAY.cb.type === 'earn' && PAY.cb.percent) cashback.percent = Number(PAY.cb.percent);
-    else cashback.amount = Number(PAY.cb.amount);
+  const cashback = [];
+  let payer = PAY.account_id;
+  const total = Number(document.getElementById('amount').value) || 0;
+  if (PAY.earn) {
+    if (!PAY.earn.account_id) { err.textContent = 'Elige en qué monedero se ganó'; return; }
+    const c = { type: 'earn', account_id: PAY.earn.account_id };
+    if (PAY.earn.percent) c.percent = Number(PAY.earn.percent); else if (Number(PAY.earn.amount) > 0) c.amount = Number(PAY.earn.amount);
+    else { err.textContent = 'Escribe cuánto cashback se ganó ($ o %)'; return; }
+    cashback.push(c);
+  }
+  if (PAY.redeem) {
+    if (!PAY.redeem.account_id) { err.textContent = 'Elige de qué monedero se usó'; return; }
+    const r = Number(PAY.redeem.amount) || 0;
+    if (!(r > 0)) { err.textContent = 'Escribe cuánto saldo se usó'; return; }
+    if (!payer && Math.abs(r - total) < 0.005) payer = PAY.redeem.account_id;
+    else if (!payer) { err.textContent = 'Marca con qué cuenta se pagó el resto'; return; }
+    else cashback.push({ type: 'redeem', account_id: PAY.redeem.account_id, amount: r });
   }
   const btn = e.target.querySelector('.btn'); btn.disabled = true;
   try {
@@ -222,7 +235,7 @@ document.getElementById('f').onsubmit = async (e) => {
         invoiced: document.getElementById('inv').checked,
         date: document.getElementById('date').value,
         location_id: locSel ? Number(locSel.value) : META.locations[0].id,
-        account_id: PAY.account_id, cashback,
+        account_id: payer, cashback,
         receipt_base64: photoData
       })
     });
@@ -236,7 +249,7 @@ document.getElementById('f').onsubmit = async (e) => {
       document.getElementById('amount').value = '';
       document.getElementById('note').value = '';
       photoData = null; photoInput.value = '';
-      PAY.account_id = null; PAY.cb = null; renderPay();
+      PAY.account_id = null; PAY.earn = null; PAY.redeem = null; renderPay();
       document.getElementById('photoBtn').classList.remove('has');
       document.getElementById('photoBtn').firstChild.textContent = '📷 Foto del ticket (opcional) ';
       selected = null; [...chipsEl.children].forEach(x => x.classList.remove('on'));
@@ -294,13 +307,12 @@ function pagesRouter() {
     let lastInsertRowid;
     db.exec('BEGIN');
     try {
-      const cb = cards.checkCashback(locId, b.cashback || null, amount, payer ? payer.id : null);
       ({ lastInsertRowid } = db.prepare(
         `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, logged_by, category_id, account_id)
          VALUES (?,?,?,?,?,?,?,?)`)
         .run(locId, date, description, amount, bool01(b.invoiced), link.name, cat ? cat.id : null, payer ? payer.id : null));
-      cards.saveFor('oneoff', Number(lastInsertRowid), date, cb);
-      cards.assertNoOverdraw([payer && payer.id, cb && cb.account_id]);
+      cards.applyToEntry('oneoff', Number(lastInsertRowid), { locationId: locId, date, total: amount,
+        payerId: payer ? payer.id : null, spec: b.cashback || null });
       db.exec('COMMIT');
     } catch (e) {
       db.exec('ROLLBACK');

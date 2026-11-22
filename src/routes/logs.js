@@ -256,12 +256,12 @@ module.exports = (r) => {
     res.json(db.prepare(
       `SELECT o.*, c.name category_name,
               EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id) es_compra,
-              (SELECT json_object('type', ct.type, 'account_id', ct.account_id, 'amount', ct.amount, 'rate', ct.rate)
+              (SELECT json_group_array(json_object('type', ct.type, 'account_id', ct.account_id, 'amount', ct.amount, 'rate', ct.rate))
                  FROM cashback_transactions ct WHERE ct.entry_type = 'oneoff' AND ct.entry_id = o.id) cashback
          FROM oneoff_costs o
        LEFT JOIN variable_cost_categories c ON c.id = o.category_id
        WHERE o.location_id = ? AND o.date BETWEEN ? AND ? ORDER BY o.date DESC, o.id DESC`)
-      .all(req.locationId, start, end).map(o => ({ ...o, cashback: o.cashback ? JSON.parse(o.cashback) : null })));
+      .all(req.locationId, start, end).map(o => ({ ...o, cashback: JSON.parse(o.cashback || '[]') })));
   });
 
   // body.cashback: { type: 'earn'|'redeem', account_id, amount?, percent? } — optional.
@@ -274,14 +274,13 @@ module.exports = (r) => {
       return res.status(400).json({ error: 'That account is not in this location' });
     db.exec('BEGIN');
     try {
-      const cb = cards.checkCashback(req.locationId, req.body.cashback || null, num(amount), payer);
       const { lastInsertRowid } = db.prepare(
         `INSERT INTO oneoff_costs (location_id, date, description, amount, invoiced, account_id, category_id)
          VALUES (?,?,?,?,?,?,?)`)
         .run(req.locationId, date, description.trim(), num(amount), bool01(invoiced),
           payer, category_id ? Number(category_id) : null);
-      cards.saveFor('oneoff', Number(lastInsertRowid), date, cb);
-      cards.assertNoOverdraw([payer, cb && cb.account_id]);
+      cards.applyToEntry('oneoff', Number(lastInsertRowid), { locationId: req.locationId, date, total: num(amount), payerId: payer,
+        spec: req.body.cashback || null });
       db.exec('COMMIT');
       res.json({ id: Number(lastInsertRowid) });
     } catch (e) {
@@ -304,11 +303,6 @@ module.exports = (r) => {
       return res.status(400).json({ error: 'That account is not in this location' });
     db.exec('BEGIN');
     try {
-      // cashback: undefined = keep what it had; null = remove; object = replace.
-      const old = cards.existingFor('oneoff', it.id);
-      const spec = b.cashback !== undefined ? b.cashback
-        : old ? { type: old.type, account_id: old.account_id, amount: old.rate ? undefined : old.amount, percent: old.rate ?? undefined } : null;
-      const cb = cards.checkCashback(req.locationId, spec, amount, payer);
       db.prepare(`UPDATE oneoff_costs SET date=?, description=?, amount=?, invoiced=?, account_id=?, category_id=?
         WHERE id=?`)
         .run(date,
@@ -318,9 +312,8 @@ module.exports = (r) => {
           payer,
           b.category_id !== undefined ? (b.category_id ? Number(b.category_id) : null) : it.category_id,
           it.id);
-      cards.saveFor('oneoff', it.id, date, cb);
-      // The old monedero too: removing an earn that was already spent would overdraw it.
-      cards.assertNoOverdraw([payer, cb && cb.account_id, old && old.account_id]);
+      // cashback: undefined = keep what it had; null/[] = remove; object or [earn, redeem] = replace.
+      cards.applyToEntry('oneoff', it.id, { locationId: req.locationId, date, total: amount, payerId: payer, spec: b.cashback });
       db.exec('COMMIT');
       res.json({ ok: true });
     } catch (e) {
@@ -336,10 +329,8 @@ module.exports = (r) => {
     if (it) {
       db.exec('BEGIN');
       try {
-        const old = cards.existingFor('oneoff', it.id);
-        cards.removeFor('oneoff', it.id);
         db.prepare('DELETE FROM oneoff_costs WHERE id = ?').run(it.id);
-        if (old && old.type === 'earn') cards.assertNoOverdraw([old.account_id]);
+        cards.removeFromEntry('oneoff', it.id);
         db.exec('COMMIT');
       } catch (e) {
         db.exec('ROLLBACK');

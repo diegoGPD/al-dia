@@ -140,8 +140,7 @@ function compraFull(id) {
        FROM compra_lineas l JOIN insumos i ON i.id = l.insumo_id WHERE l.compra_id = ? ORDER BY l.id`).all(c.id);
   c.total = round2(c.lineas.reduce((s, l) => s + l.total_linea, 0));   // always the sum of its lines
   c.tiene_foto = !!c.foto;
-  const cb = require('../money/cards').existingFor('compra', c.id);
-  c.cashback = cb ? { type: cb.type, account_id: cb.account_id, amount: cb.amount, rate: cb.rate } : null;
+  c.cashback = require('../money/cards').publicRows(require('../money/cards').existingAll('compra', c.id));
   return c;
 }
 
@@ -268,10 +267,8 @@ function updateCompra(compraId, ctx, p) {
 function deleteCompra(compraId) {
   tx(() => {
     const cards = require('../money/cards');
-    const old = cards.existingFor('compra', compraId);
-    cards.removeFor('compra', compraId);
     removeLines(compraId); db.prepare('DELETE FROM compras WHERE id = ?').run(compraId);
-    if (old && old.type === 'earn') cards.assertNoOverdraw([old.account_id]);
+    cards.removeFromEntry('compra', compraId);
   });
 }
 
@@ -281,16 +278,9 @@ function deleteCompra(compraId) {
 // than the monedero's balance) saves nothing at all.
 const totalOf = id => db.prepare('SELECT COALESCE(SUM(total_linea),0) t FROM compra_lineas WHERE compra_id = ?').get(id).t;
 function compraCashback(compraId, spec) {
-  const cards = require('../money/cards');
   const c = db.prepare('SELECT id, location_id, fecha, account_id FROM compras WHERE id = ?').get(compraId);
-  const total = round2(totalOf(compraId));
-  const old = cards.existingFor('compra', compraId);
-  if (spec === undefined) {
-    spec = old ? { type: old.type, account_id: old.account_id, amount: old.rate ? undefined : old.amount, percent: old.rate ?? undefined } : null;
-  }
-  const row = cards.checkCashback(c.location_id, spec, total, c.account_id);
-  cards.saveFor('compra', compraId, c.fecha, row);
-  cards.assertNoOverdraw([c.account_id, row && row.account_id, old && old.account_id]);
+  require('../money/cards').applyToEntry('compra', compraId, { locationId: c.location_id, date: c.fecha,
+    total: round2(totalOf(compraId)), payerId: c.account_id, spec });
 }
 
 const isCompraCost = oneoffId => !!db.prepare('SELECT 1 x FROM compra_lineas WHERE oneoff_cost_id = ?').get(Number(oneoffId));

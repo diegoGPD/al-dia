@@ -72,7 +72,10 @@ module.exports = (r) => {
   // The purchases of one day, to attach a forgotten cashback to.
   r.get('/cashback/purchases', checkLocation, (req, res) => {
     const date = !badDate(req.query.date) ? req.query.date : todayStr();
-    const withCb = (type, rows) => rows.map(x => ({ ...x, entry_type: type, has_cashback: !!cards.existingFor(type, x.id) }));
+    const withCb = (type, rows) => rows.map(x => {
+      const ex = cards.existingAll(type, x.id);
+      return { ...x, entry_type: type, has_earn: ex.some(c => c.type === 'earn'), has_redeem: ex.some(c => c.type === 'redeem') };
+    });
     res.json([
       ...withCb('compra', db.prepare(`SELECT c.id, c.fecha date, a.name account_name, c.account_id,
           (SELECT COALESCE(SUM(total_linea),0) FROM compra_lineas WHERE compra_id = c.id) total,
@@ -100,10 +103,14 @@ module.exports = (r) => {
       if (b.entry_type) {
         entry = entryOf(b.entry_type, Number(b.entry_id), req.locationId);
         if (!entry) throw cards.fail('No encontré esa compra en esta sucursal.', 404);
-        if (cards.existingFor(b.entry_type, entry.id)) throw cards.fail('Esa compra ya tiene cashback registrado; edítalo o bórralo primero.', 409);
-        row = cards.checkCashback(req.locationId, b, entry.total, entry.account_id);
+        // A purchase takes one earned and one used line; add the missing one.
+        const ex = cards.existingAll(b.entry_type, entry.id);
+        if (ex.some(c => c.type === b.type))
+          throw cards.fail(`Esa compra ya tiene cashback ${b.type === 'earn' ? 'ganado' : 'usado'}; bórralo primero si quieres cambiarlo.`, 409);
         date = entry.date;
-        cards.saveFor(b.entry_type, entry.id, date, row);
+        const rows = cards.applyToEntry(b.entry_type, entry.id, { locationId: req.locationId, date, total: entry.total, payerId: entry.account_id,
+          spec: [...cards.specsFrom(ex), { type: b.type, account_id: b.account_id, amount: b.amount, percent: b.percent, note: String(b.note || '').trim() || null }] });
+        row = rows.find(x => x.type === b.type);
       } else {
         date = !badDate(b.date) ? b.date : todayStr();
         if (date > todayStr()) throw cards.fail('La fecha no puede ser futura.');
@@ -112,8 +119,6 @@ module.exports = (r) => {
         db.prepare(`INSERT INTO cashback_transactions (location_id, account_id, type, amount, rate, date, note) VALUES (?,?,?,?,?,?,?)`)
           .run(req.locationId, row.account_id, row.type, row.amount, null, date, String(b.note || '').trim() || null);
       }
-      if (entry && b.note) db.prepare(`UPDATE cashback_transactions SET note = ? WHERE entry_type = ? AND entry_id = ?`)
-        .run(String(b.note).trim() || null, b.entry_type, entry.id);
       cards.assertNoOverdraw([row.account_id]);
       db.exec('COMMIT');
       res.json({ ok: true, amount: row.amount, date });

@@ -179,7 +179,7 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   const out = inv.saveCompra({ locationId: MTY, gerenteId: null, userId: 1, name: 'Diego' }, { client_uid: 'cb-1', account_id: banorte,
     lineas: [{ nuevo_insumo: { nombre: 'Pollo', categoria: 'Proteína', unidad_base: 'kg' }, cantidad: 5, total: 600 }],
     cashback: { type: 'earn', account_id: heb, percent: 2 } });
-  chk('2% of a 600 compra', 12, out.compra.cashback.amount);
+  chk('2% of a 600 compra', 12, out.compra.cashback[0].amount);
   inv.updateCompra(out.compra.id, { gerenteId: null, userId: 1, name: 'Diego' }, { account_id: banorte,
     lineas: [{ insumo_id: q1(`SELECT id FROM insumos WHERE nombre='Pollo'`).id, cantidad: 5, total: 900 }] });
   chk('edit keeps the % and follows the new total', 18, q1(`SELECT amount a FROM cashback_transactions WHERE entry_type='compra' AND entry_id = ?`, out.compra.id).a);
@@ -217,9 +217,9 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   chk('earn attached to a past purchase: on its date, % of its total', [200, past, 10], [r.status, r.json.date, r.json.amount]);
   chk('monedero grew by 10', true, near(bal(MTY, heb), hebBefore + 10));
   r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'earn', amount: 5, entry_type: 'oneoff', entry_id: oldBuy });
-  chk('a purchase that already has cashback is refused', 409, r.status);
+  chk('a second earn on the same purchase is refused', 409, r.status);
   list = (await owner('GET', `/cashback/purchases${L}&date=${past}`)).json;
-  chk('…and shows as already having it', true, list.find(p => p.id === oldBuy && p.entry_type === 'oneoff').has_cashback);
+  chk('…and shows it already has an earn (not a use)', [true, false], ['has_earn', 'has_redeem'].map(k => list.find(p => p.id === oldBuy && p.entry_type === 'oneoff')[k]));
   const cashPast = bal(MTY, cash);
   r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'redeem', amount: 20, entry_type: 'oneoff', entry_id: oldBuy2, note: 'se olvidó en caja' });
   chk('forgotten redemption on a past purchase', 200, r.status);
@@ -245,9 +245,50 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   chk('deleting an earn that was already spent is refused', [400, 1], [r.status, q1('SELECT COUNT(*) c FROM cashback_transactions WHERE id = ?', spentEarn).c]);
   chk('profit untouched by any of it', true, near(calc.summary(MTY, past, past).costs.total, 800));
 
+  console.log('== one purchase can earn AND use cashback ==');
+  // fresh monedero so the numbers are easy to follow
+  r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'Costco Recompensas', type: 'cashback', issuer: 'Costco', cashback_rate: 2, opening_balance: 100 });
+  const costco = r.json.id;
+  const cashB = bal(MTY, cash);
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Costco grande', amount: 1000, invoiced: false, account_id: cash,
+    cashback: [{ type: 'redeem', account_id: costco, amount: 60 }, { type: 'earn', account_id: costco, percent: 2 }] });
+  chk('earn + use on one ticket', 200, r.status);
+  const big = r.json.id;
+  chk('monedero: 100 − 60 used + 20 earned (2% of 1000)', 60, bal(MTY, costco));
+  chk('cash paid only 940', true, near(bal(MTY, cash), cashB - 940));
+  chk('cost still 1000', 1000, q1('SELECT amount a FROM oneoff_costs WHERE id = ?', big).a);
+  let row = (await owner('GET', `/oneoff${L}&start=${today}&end=${today}`)).json.find(o => o.id === big);
+  chk('list returns both lines', ['earn', 'redeem'], row.cashback.map(c => c.type).sort());
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'x', amount: 100, invoiced: false, account_id: cash,
+    cashback: [{ type: 'earn', account_id: costco, amount: 1 }, { type: 'earn', account_id: costco, amount: 2 }] });
+  chk('two earns on one purchase refused', 400, r.status);
+  r = await owner('PUT', `/oneoff/${big}`, { location_id: MTY, amount: 2000 });
+  chk('edit keeps both; the % follows the total', [60, 40], ['redeem', 'earn'].map(t =>
+    q1(`SELECT amount a FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ? AND type = ?`, big, t).a));
+  r = await owner('PUT', `/oneoff/${big}`, { location_id: MTY, cashback: [{ type: 'earn', account_id: costco, percent: 2 }] });
+  chk('dropping the use gives the 60 back (80 → 140)', [200, 140], [r.status, bal(MTY, costco)]);
+  // after the fact: purchase already has an earn → add the forgotten use
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: costco, type: 'redeem', amount: 30, entry_type: 'oneoff', entry_id: big });
+  chk('forgotten use added to a purchase that already earned', [200, 2], [r.status,
+    q1(`SELECT COUNT(*) c FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ?`, big).c]);
+  // compra with both
+  const both = inv.saveCompra({ locationId: MTY, userId: 1, name: 'Diego' }, { client_uid: 'cb-both', account_id: cash,
+    lineas: [{ insumo_id: q1(`SELECT id FROM insumos WHERE nombre='Pollo'`).id, cantidad: 2, total: 500 }],
+    cashback: [{ type: 'earn', account_id: costco, percent: 2 }, { type: 'redeem', account_id: costco, amount: 50 }] });
+  chk('compra with earn + use', [10, 50], ['earn', 'redeem'].map(t => both.compra.cashback.find(c => c.type === t).amount));
+  // gerente tablet with both
+  r = await tablet('POST', '/g/expenses', { amount: 300, account_id: cash,
+    cashback: [{ type: 'earn', account_id: costco, amount: 6 }, { type: 'redeem', account_id: costco, amount: 20 }] }, A);
+  chk('gerente expense with earn + use', [200, 2], [r.status, r.json.mine.find(x => x.id === r.json.id).cashback.length]);
+  // /go with both
+  r = await client()('POST', `${path}/submit`, { amount: 200, category: 'Otro gasto', note: 'go-both', location_id: MTY, account_id: cash,
+    cashback: [{ type: 'earn', account_id: costco, amount: 4 }, { type: 'redeem', account_id: costco, amount: 10 }] });
+  chk('/go with earn + use', [200, 2], [r.status, q1(`SELECT COUNT(*) c FROM cashback_transactions WHERE entry_id = (SELECT id FROM oneoff_costs WHERE description = 'go-both')`).c]);
+  chk('ledger agrees', [], inv.ledgerDrift());
+
   console.log('== accounts page carries card status ==');
   const v = (await owner('GET', `/accounts-view${L}&granularity=day`)).json;
-  chk('cards listed with their status', ['Banorte Oro', 'BBVA Azul', 'HEB Monedero'], v.cards.map(c => c.name));
+  chk('cards listed with their status', ['Banorte Oro', 'BBVA Azul', 'HEB Monedero', 'Costco Recompensas'], v.cards.map(c => c.name));
   chk('cashback moves listed', true, v.cashbackMoves.length > 0);
   chk('an account with history is archived, not deleted', true, (await owner('DELETE', `/categories/accounts/${heb}${L}`)).json.archived);
 

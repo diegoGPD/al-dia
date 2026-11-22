@@ -234,10 +234,11 @@
     f.onchange = () => { S.draft.fecha = f.value || localToday(); saveDraft(); };
     p.oninput = () => { S.draft.proveedor = p.value; saveDraft(); };
     p.onchange = () => render();                     // the proveedor can change which monedero gets ⭐
-    const ca = document.getElementById('cbAmt'), cp = document.getElementById('cbPct');
-    if (ca) ca.oninput = () => { S.draft.cb.amount = ca.value; if (cp && ca.value) { cp.value = ''; S.draft.cb.percent = ''; } saveDraft(); };
-    if (cp) { if (cp.value && S.draft.cb.percent === undefined && !S.draft.cb.amount) S.draft.cb.percent = cp.value;
-      cp.oninput = () => { S.draft.cb.percent = cp.value; if (cp.value && ca) { ca.value = ''; S.draft.cb.amount = ''; } saveDraft(); }; }
+    const ea = document.getElementById('cbEarnAmt'), ep = document.getElementById('cbEarnPct'), ra = document.getElementById('cbRedAmt');
+    if (ea) ea.oninput = () => { S.draft.earn.amount = ea.value; if (ep && ea.value) { ep.value = ''; S.draft.earn.percent = ''; } saveDraft(); };
+    if (ep) { if (ep.value && S.draft.earn.percent === undefined && !S.draft.earn.amount) S.draft.earn.percent = ep.value;
+      ep.oninput = () => { S.draft.earn.percent = ep.value; if (ep.value && ea) { ea.value = ''; S.draft.earn.amount = ''; } saveDraft(); }; }
+    if (ra) ra.oninput = () => { S.draft.redeem.amount = ra.value; saveDraft(); };
     file.onchange = () => {
       const x = file.files && file.files[0]; if (!x) return;
       const img = new Image();
@@ -440,44 +441,53 @@
       if (g.length) h += `<div class="hint" style="margin:4px 0">${GRUPO[t]}</div><div class="chips">${g.map(c =>
         `<button class="chip ${d.account_id === c.id ? 'on' : ''}" data-act="acc" data-id="${c.id}">${esc(c.nombre)} ${badgesOf(c, d)}</button>`).join('')}</div>`;
     }
+    // A purchase can earn cashback AND use a monedero's balance: two switches.
     const mon = cs.filter(c => c.type === 'cashback');
     if (mon.length) {
-      h += `<label class="f">Monedero (cashback)</label><div class="chips">${mon.map(c =>
-        `<button class="chip ${d.cb && d.cb.account_id === c.id ? 'on' : ''}" data-act="cb" data-id="${c.id}">${esc(c.nombre)} ${badgesOf(c, d)}</button>`).join('')}</div>`;
-      if (d.cb) {
-        const c = mon.find(x => x.id === d.cb.account_id) || {};
-        h += `<div class="two" style="margin-top:8px">
-            <button class="btn small ${d.cb.type === 'earn' ? 'primary' : ''}" data-act="cbType" data-t="earn">Ganar cashback</button>
-            <button class="btn small ${d.cb.type === 'redeem' ? 'primary' : ''}" data-act="cbType" data-t="redeem">Usar saldo</button></div>`;
-        if (d.cb.type === 'earn') h += `<div class="two" style="margin-top:8px">
-            <input class="in" id="cbAmt" inputmode="decimal" placeholder="$ ganado" value="${esc(d.cb.amount || '')}">
-            <input class="in" id="cbPct" inputmode="decimal" placeholder="%" value="${esc(d.cb.percent ?? (d.cb.amount ? '' : c.rate || ''))}"></div>`;
-        if (d.cb.type === 'redeem') h += `<input class="in" id="cbAmt" inputmode="decimal" placeholder="$ saldo que se usa" value="${esc(d.cb.amount || '')}" style="margin-top:8px">
-            <div class="hint">El resto se paga con la cuenta marcada arriba. Si el monedero paga todo, no marques otra.</div>`;
+      h += `<label class="f">Monedero (cashback)</label><div class="two">
+          <button class="btn small ${d.earn ? 'primary' : ''}" data-act="cbOn" data-k="earn">${d.earn ? '✓ ' : '+ '}Ganó cashback</button>
+          <button class="btn small ${d.redeem ? 'primary' : ''}" data-act="cbOn" data-k="redeem">${d.redeem ? '✓ ' : '+ '}Usó saldo</button></div>`;
+      const monChips = k => mon.length > 1 ? `<div class="chips" style="margin-top:6px">${mon.map(c =>
+        `<button class="chip ${d[k].account_id === c.id ? 'on' : ''}" data-act="cbAcc" data-k="${k}" data-id="${c.id}">${esc(c.nombre)} ${badgesOf(c, d)}</button>`).join('')}</div>` : '';
+      if (d.earn) {
+        const c = mon.find(x => x.id === d.earn.account_id) || {};
+        h += `<div class="hint" style="margin-top:8px">Ganó</div>${monChips('earn')}<div class="two" style="margin-top:6px">
+            <input class="in" id="cbEarnAmt" inputmode="decimal" placeholder="$ ganado" value="${esc(d.earn.amount || '')}">
+            <input class="in" id="cbEarnPct" inputmode="decimal" placeholder="%" value="${esc(d.earn.percent ?? (d.earn.amount ? '' : c.rate || ''))}"></div>`;
       }
+      if (d.redeem) h += `<div class="hint" style="margin-top:8px">Usó</div>${monChips('redeem')}
+          <input class="in" id="cbRedAmt" inputmode="decimal" placeholder="$ saldo que se usó" value="${esc(d.redeem.amount || '')}" style="margin-top:6px">
+          <div class="hint">El resto se paga con la cuenta marcada arriba. Si el monedero pagó todo, no marques otra.</div>`;
     }
     return h;
   }
-  // { account_id, cashback } for the API, or a message saying what is missing.
+  // { account_id, cashback: [...] } for the API, or a message saying what is missing.
   function payOf(d) {
-    let account_id = d.account_id || null, cashback = null;
-    const n = v => Number(String(v ?? '').replace(/[$,\s]/g, ''));
-    if (d.cb) {
-      if (!d.cb.type) return { error: 'Elige "Ganar cashback" o "Usar saldo".' };
-      if (d.cb.type === 'earn') {
-        cashback = { type: 'earn', account_id: d.cb.account_id };
-        if (d.cb.percent) cashback.percent = n(d.cb.percent); else cashback.amount = n(d.cb.amount);
-      } else {
-        const r = n(d.cb.amount) || 0, total = draftTotal();
-        if (!account_id && (!r || Math.abs(r - total) < 0.005)) account_id = d.cb.account_id;
-        else if (!account_id) return { error: 'Marca con qué cuenta se pagó el resto.' };
-        else cashback = { type: 'redeem', account_id: d.cb.account_id, amount: r };
-      }
+    let account_id = d.account_id || null;
+    const cashback = [], n = v => Number(String(v ?? '').replace(/[$,\s]/g, '')) || 0;
+    if (d.earn) {
+      if (!d.earn.account_id) return { error: 'Elige en qué monedero se ganó.' };
+      const c = { type: 'earn', account_id: d.earn.account_id };
+      if (d.earn.percent) c.percent = n(d.earn.percent); else if (n(d.earn.amount) > 0) c.amount = n(d.earn.amount);
+      else return { error: 'Escribe cuánto cashback se ganó ($ o %).' };
+      cashback.push(c);
+    }
+    if (d.redeem) {
+      if (!d.redeem.account_id) return { error: 'Elige de qué monedero se usó.' };
+      const r = n(d.redeem.amount), total = draftTotal();
+      if (!(r > 0)) return { error: 'Escribe cuánto saldo se usó.' };
+      if (!account_id && Math.abs(r - total) < 0.005) account_id = d.redeem.account_id;
+      else if (!account_id) return { error: 'Marca con qué cuenta se pagó el resto.' };
+      else cashback.push({ type: 'redeem', account_id: d.redeem.account_id, amount: r });
     }
     return { account_id, cashback };
   }
-  ACT.cb = el => { const id = Number(el.dataset.id); S.draft.cb = S.draft.cb && S.draft.cb.account_id === id ? null : { account_id: id, type: null }; saveDraft(); render(); };
-  ACT.cbType = el => { S.draft.cb.type = el.dataset.t; saveDraft(); render(); };
+  ACT.cbOn = el => {
+    const k = el.dataset.k, mon = S.cat.cuentas.filter(c => c.type === 'cashback');
+    S.draft[k] = S.draft[k] ? null : { account_id: mon.length === 1 ? mon[0].id : null, amount: '' };
+    saveDraft(); render();
+  };
+  ACT.cbAcc = el => { S.draft[el.dataset.k].account_id = Number(el.dataset.id); saveDraft(); render(); };
 
   // ---- save -----------------------------------------------------------------
   function payload(d) {
@@ -576,11 +586,12 @@
   };
   ACT.editCompra = el => {
     const c = S.mine.find(x => x.id === Number(el.dataset.id)); if (!c) return;
-    const paidByMon = !c.cashback && c.account_id && (S.cat.cuentas.find(x => x.id === c.account_id) || {}).type === 'cashback';
+    const cbs = c.cashback || [], e = cbs.find(x => x.type === 'earn'), r = cbs.find(x => x.type === 'redeem');
+    const paidByMon = c.account_id && (S.cat.cuentas.find(x => x.id === c.account_id) || {}).type === 'cashback';
     S.draft = { uid: uid(), editingId: c.id, fecha: c.fecha, proveedor: c.proveedor || '', foto: null, notas: c.notas || '',
       account_id: paidByMon ? null : c.account_id,
-      cb: c.cashback ? { account_id: c.cashback.account_id, type: c.cashback.type, amount: c.cashback.rate ? '' : String(c.cashback.amount), percent: c.cashback.rate ? String(c.cashback.rate) : undefined }
-        : paidByMon ? { account_id: c.account_id, type: 'redeem', amount: String(c.total) } : null,
+      earn: e ? { account_id: e.account_id, amount: e.rate ? '' : String(e.amount), percent: e.rate ? String(e.rate) : undefined } : null,
+      redeem: r ? { account_id: r.account_id, amount: String(r.amount) } : paidByMon ? { account_id: c.account_id, amount: String(c.total) } : null,
       lineas: c.lineas.map(l => ({ insumo_id: l.insumo_id, nombre: l.insumo, unidad: l.unidad, cantidad: l.cantidad, total: l.total,
         pres: l.presentacion_nombre ? { id: l.presentacion_id, nombre: l.presentacion_nombre, factor: l.factor } : null })) };
     saveDraft(); go('capture');

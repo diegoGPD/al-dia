@@ -252,7 +252,7 @@
         ${list.map(o => `
           <div class="list-row" data-oneoff='${esc(JSON.stringify({ id: o.id, date: o.date, description: o.description, amount: o.amount, invoiced: o.invoiced, account_id: o.account_id, category_id: o.category_id, cashback: o.cashback }))}'>
             <div><strong>${esc(o.description)}</strong>${o.category_name ? ` <span class="pill good">${esc(o.category_name)}</span>` : ''}
-              <div class="hint">${fmtDate(o.date)} · ${o.invoiced ? 'Invoiced' : 'Not invoiced'}${o.account_id && accName(o.account_id) ? ' · ' + esc(accName(o.account_id)) : ''}${o.cashback ? ` · ${o.cashback.type === 'earn' ? '+' : '−'}${money(o.cashback.amount)} cashback (${esc(accName(o.cashback.account_id) || '')})` : ''}${o.logged_by ? ' · by ' + esc(o.logged_by) : ''}${o.receipt ? ` · <a href="/api/oneoff/${o.id}/receipt" target="_blank">📎 receipt</a>` : ''}</div></div>
+              <div class="hint">${fmtDate(o.date)} · ${o.invoiced ? 'Invoiced' : 'Not invoiced'}${o.account_id && accName(o.account_id) ? ' · ' + esc(accName(o.account_id)) : ''}${(o.cashback || []).map(c => ` · ${c.type === 'earn' ? '+' : '−'}${money(c.amount)} cashback (${esc(accName(c.account_id) || '')})`).join('')}${o.logged_by ? ' · by ' + esc(o.logged_by) : ''}${o.receipt ? ` · <a href="/api/oneoff/${o.id}/receipt" target="_blank">📎 receipt</a>` : ''}</div></div>
             <div class="list-right">${money(o.amount)}
               ${o.es_compra ? '<span class="pill" title="Línea de una compra de inventario">🧾 compra</span>' : `
               <button class="icon-btn edit-oneoff" aria-label="Edit">✎</button>

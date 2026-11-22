@@ -401,15 +401,23 @@
           wrap.querySelector('#cbLoading').textContent = 'cargando…';
           try { purchases = await api(`/cashback/purchases?${qLoc()}&date=${f.date.value}`); } catch { purchases = []; }
           wrap.querySelector('#cbLoading').textContent = '';
+          fillOptions();
+        };
+        // A purchase takes one earned and one used line: grey out only the kind it already has.
+        const fillOptions = () => {
+          const keep = sel.value;
+          const taken = p => type === 'earn' ? p.has_earn : p.has_redeem;
           sel.innerHTML = '<option value="">Ninguna — bono o corrección</option>' + purchases.map(p =>
-            `<option value="${p.entry_type}:${p.id}" ${p.has_cashback ? 'disabled' : ''}>${esc(p.label)} · ${money(p.total)}${p.account_name ? ' · ' + esc(p.account_name) : ''}${p.has_cashback ? ' (ya tiene cashback)' : ''}</option>`).join('');
+            `<option value="${p.entry_type}:${p.id}" ${taken(p) ? 'disabled' : ''}>${esc(p.label)} · ${money(p.total)}${p.account_name ? ' · ' + esc(p.account_name) : ''}${taken(p) ? (type === 'earn' ? ' (ya tiene ganado)' : ' (ya tiene usado)') : ''}</option>`).join('');
+          const opt = [...sel.options].find(o => o.value === keep && !o.disabled);
+          sel.value = opt ? keep : '';
           explain();
         };
         f.date.onchange = load; sel.onchange = explain;
         wrap.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
           type = b.dataset.t;
           wrap.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('primary', x === b));
-          explain();
+          fillOptions();
         });
         f.amount.oninput = () => { if (f.amount.value) f.percent.value = ''; };
         f.percent.oninput = () => { if (f.percent.value) f.amount.value = ''; };

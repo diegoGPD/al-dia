@@ -192,19 +192,53 @@ function assertNoOverdraw(accountIds) {
   }
 }
 
-function existingFor(entryType, entryId) {
-  return db.prepare('SELECT * FROM cashback_transactions WHERE entry_type = ? AND entry_id = ?').get(entryType, entryId) || null;
+// A purchase can carry up to two cashback lines: one earned and one used
+// (same monedero or different ones), e.g. pay part with the HEB balance and
+// earn new HEB cashback on the same ticket.
+const existingAll = (entryType, entryId) =>
+  db.prepare('SELECT * FROM cashback_transactions WHERE entry_type = ? AND entry_id = ? ORDER BY id').all(entryType, entryId);
+const existingFor = (entryType, entryId) => existingAll(entryType, entryId)[0] || null;
+const publicRows = rows => rows.map(r => ({ id: r.id, type: r.type, account_id: r.account_id, amount: r.amount, rate: r.rate, note: r.note || null }));
+// The stored lines as specs again (a % stays a % so it follows a new total).
+const specsFrom = rows => rows.map(r => ({ type: r.type, account_id: r.account_id,
+  ...(r.rate ? { percent: r.rate } : { amount: r.amount }) }));
+function normalizeSpecs(spec) {
+  if (spec === null || spec === undefined || spec === false) return [];
+  const list = (Array.isArray(spec) ? spec : [spec]).filter(Boolean);
+  if (list.filter(x => x.type === 'earn').length > 1 || list.filter(x => x.type === 'redeem').length > 1)
+    throw fail('Una compra lleva como máximo un cashback ganado y uno usado.');
+  return list;
 }
-// Replace the cashback tied to an entry. row from checkCashback (or null = none).
-function saveFor(entryType, entryId, date, row) {
+function saveFor(entryType, entryId, date, rows) {
   db.prepare('DELETE FROM cashback_transactions WHERE entry_type = ? AND entry_id = ?').run(entryType, entryId);
-  if (!row) return null;
-  db.prepare(`INSERT INTO cashback_transactions (location_id, account_id, type, amount, rate, entry_type, entry_id, date)
-    VALUES (?,?,?,?,?,?,?,?)`).run(row.location_id, row.account_id, row.type, row.amount, row.rate, entryType, entryId, date);
-  return existingFor(entryType, entryId);
+  for (const row of (Array.isArray(rows) ? rows : rows ? [rows] : [])) {
+    db.prepare(`INSERT INTO cashback_transactions (location_id, account_id, type, amount, rate, entry_type, entry_id, date, note)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(row.location_id, row.account_id, row.type, row.amount, row.rate, entryType, entryId, date, row.note || null);
+  }
 }
 const removeFor = (entryType, entryId) =>
   db.prepare('DELETE FROM cashback_transactions WHERE entry_type = ? AND entry_id = ?').run(entryType, entryId);
+
+/* The one entry point for a purchase's cashback, inside the caller's
+   transaction, AFTER the purchase itself is written.
+   spec: undefined = keep what it had (a % recomputed on the new total);
+         null / [] = none; an object or an array of up to one earn + one redeem.
+   Refused (caller rolls back) if any monedero touched — new or old — would
+   end below zero. */
+function applyToEntry(entryType, entryId, { locationId, date, total, payerId, spec }) {
+  const olds = existingAll(entryType, entryId);
+  const specs = spec === undefined ? specsFrom(olds) : normalizeSpecs(spec);
+  const notes = Object.fromEntries(olds.map(o => [o.type, o.note]));
+  const rows = specs.map(sp => ({ ...checkCashback(locationId, sp, total, payerId), note: sp.note ?? notes[sp.type] ?? null }));
+  saveFor(entryType, entryId, date, rows);
+  assertNoOverdraw([payerId, ...rows.map(r => r.account_id), ...olds.map(o => o.account_id)]);
+  return rows;
+}
+function removeFromEntry(entryType, entryId) {
+  const olds = existingAll(entryType, entryId);
+  removeFor(entryType, entryId);
+  assertNoOverdraw(olds.map(o => o.account_id));
+}
 
 // ------------------------------------------------------------ accounts -----
 // Fields an owner can set on an account, normalised. Undefined = unchanged.
@@ -229,4 +263,4 @@ function accountFields(b, cur = {}) {
 }
 
 module.exports = { TYPES, typeOf, cycleFor, dueAfter, creditStatus, cashbackStatus, options,
-  checkCashback, assertNoOverdraw, saveFor, removeFor, existingFor, accountFields, groupRows, fail };
+  checkCashback, assertNoOverdraw, saveFor, removeFor, existingFor, existingAll, publicRows, specsFrom, applyToEntry, removeFromEntry, accountFields, groupRows, fail };
