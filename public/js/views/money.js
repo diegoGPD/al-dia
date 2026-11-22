@@ -304,9 +304,18 @@
             <div class="acc-move hint">${c.issuer ? esc(c.issuer) + ' · ' : ''}${c.cashback.rate ? `usually ${c.cashback.rate}% back` : 'cashback balance'}</div>
           </div>`).join('')}
         <div class="hint">Card charges are the costs tagged to it; pay the card with a transfer from a bank. Cashback never changes profit: the cost is always counted in full.</div>
-        ${d.cashbackMoves && d.cashbackMoves.length ? `<details style="margin-top:8px"><summary class="hint">Cashback this period (${d.cashbackMoves.length})</summary>
-          ${d.cashbackMoves.map(m => `<div class="bd-row"><div class="bd-name">${esc(m.account_name)} · ${esc(m.entry_label || m.note || '')}<span class="hint"> · ${fmtDate(m.date)}</span></div>
-            <div class="bd-amt ${m.type === 'earn' ? 'pos' : 'neg'}">${m.type === 'earn' ? '+' : '−'}${money(m.amount)}</div></div>`).join('')}</details>` : ''}
+        ${d.cards.some(c => c.type === 'cashback') ? `
+          <button class="btn" id="addCashback" style="margin-top:10px">+ Registrar cashback</button>
+          <div class="hint">¿Se olvidó registrar lo que se ganó o se usó? Regístralo en su fecha, en la compra a la que pertenece.</div>
+          <div style="margin-top:8px">
+            <div class="card-title" style="font-size:14px">Cashback en este periodo</div>
+            ${d.cashbackMoves && d.cashbackMoves.length ? d.cashbackMoves.map(m => `<div class="list-row">
+              <div><strong>${esc(m.account_name)}</strong> · ${m.type === 'earn' ? 'ganado' : 'usado'}
+                <div class="hint">${fmtDate(m.date)}${m.entry_label ? ' · ' + esc(m.entry_label) : ' · sin compra'}${m.rate ? ` · ${m.rate}%` : ''}${m.note ? ' · ' + esc(m.note) : ''}</div></div>
+              <div class="list-right"><span class="${m.type === 'earn' ? 'pos' : 'neg'}">${m.type === 'earn' ? '+' : '−'}${money(m.amount)}</span>
+                <button class="icon-btn danger del-cb" data-id="${m.id}" aria-label="Borrar">✕</button></div>
+            </div>`).join('') : '<div class="hint">Nada en este periodo.</div>'}
+          </div>` : ''}
       </div>` : ''}
       <div class="card">
         <div class="card-title">Where your money is</div>
@@ -350,6 +359,74 @@
 
   registerRoute('accounts_bind', (app) => {
     bindPeriodBar(app);
+    // ---- cashback registered after the fact ----
+    app.querySelectorAll('.del-cb').forEach(b => b.onclick = async () => {
+      if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = '¿Borrar?'; return; }
+      try { await api(`/cashback/${b.dataset.id}?${qLoc()}`, { method: 'DELETE' }); toast('Cashback borrado'); render(); }
+      catch (err) { toast(err.message, true); b.dataset.sure = ''; b.textContent = '✕'; }
+    });
+    const addCb = app.querySelector('#addCashback');
+    if (addCb) addCb.onclick = async () => {
+      const view = await api(`/accounts-view?${qLoc()}&granularity=day`);
+      const mons = view.cards.filter(c => c.type === 'cashback');
+      modal(`
+        <h3>Registrar cashback</h3>
+        <form id="cbForm">
+          <label>Fecha de la compra<input type="date" name="date" value="${today()}" max="${today()}" required></label>
+          <label>Monedero<select name="account_id">${mons.map(m => `<option value="${m.id}">${esc(m.name)} — saldo ${money(m.cashback.balance)}</option>`).join('')}</select></label>
+          <div class="quick-actions" style="margin:6px 0">
+            <button type="button" class="btn primary" data-t="earn">Se ganó</button>
+            <button type="button" class="btn" data-t="redeem">Se usó para pagar</button></div>
+          <label>¿De qué compra? <span class="hint" id="cbLoading"></span>
+            <select name="entry"></select></label>
+          <div class="row2">
+            <label>Monto<input type="number" inputmode="decimal" step="any" min="0" name="amount" placeholder="$"></label>
+            <label class="cb-pct">…o % de la compra<input type="number" inputmode="decimal" step="any" min="0" max="100" name="percent" placeholder="%"></label></div>
+          <label>Nota <span class="hint">(opcional)</span><input name="note" placeholder="Se olvidó en caja"></label>
+          <p class="hint" id="cbHint"></p>
+          <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button>
+            <button type="submit" class="btn primary">Registrar</button></div>
+        </form>`, (wrap, close) => {
+        wrap.querySelector('[data-close]').onclick = close;
+        const f = wrap.querySelector('#cbForm'), sel = f.querySelector('[name=entry]'), hint = wrap.querySelector('#cbHint');
+        let type = 'earn', purchases = [];
+        const explain = () => {
+          const e = purchases.find(p => `${p.entry_type}:${p.id}` === sel.value);
+          wrap.querySelector('.cb-pct').classList.toggle('hidden', !e || type !== 'earn');
+          hint.textContent = !e
+            ? (type === 'earn' ? 'Sin compra: queda como bono o corrección del monedero.' : 'Sin compra: se descuenta del monedero, pero ninguna cuenta recibe la diferencia. Si fue para pagar algo, elige la compra.')
+            : type === 'redeem' ? `La compra sigue contando ${money(e.total)} como costo; ${e.account_name ? esc(e.account_name) : 'la cuenta que pagó'} queda cargada solo con el resto.` : '';
+        };
+        const load = async () => {
+          wrap.querySelector('#cbLoading').textContent = 'cargando…';
+          try { purchases = await api(`/cashback/purchases?${qLoc()}&date=${f.date.value}`); } catch { purchases = []; }
+          wrap.querySelector('#cbLoading').textContent = '';
+          sel.innerHTML = '<option value="">Ninguna — bono o corrección</option>' + purchases.map(p =>
+            `<option value="${p.entry_type}:${p.id}" ${p.has_cashback ? 'disabled' : ''}>${esc(p.label)} · ${money(p.total)}${p.account_name ? ' · ' + esc(p.account_name) : ''}${p.has_cashback ? ' (ya tiene cashback)' : ''}</option>`).join('');
+          explain();
+        };
+        f.date.onchange = load; sel.onchange = explain;
+        wrap.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
+          type = b.dataset.t;
+          wrap.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('primary', x === b));
+          explain();
+        });
+        f.amount.oninput = () => { if (f.amount.value) f.percent.value = ''; };
+        f.percent.oninput = () => { if (f.percent.value) f.amount.value = ''; };
+        load();
+        f.onsubmit = async e => {
+          e.preventDefault();
+          const [entry_type, entry_id] = sel.value ? sel.value.split(':') : [null, null];
+          const body = { location_id: state.locationId, account_id: Number(f.account_id.value), type, note: f.note.value,
+            date: f.date.value, entry_type: entry_type || undefined, entry_id: entry_id ? Number(entry_id) : undefined };
+          if (f.percent.value && entry_type && type === 'earn') body.percent = Number(f.percent.value); else body.amount = Number(f.amount.value);
+          try {
+            const r = await api('/cashback', { method: 'POST', body });
+            close(); toast(`Registrado: ${type === 'earn' ? '+' : '−'}${money(r.amount)} el ${fmtDate(r.date)}`); render();
+          } catch (err) { toast(err.message, true); }
+        };
+      });
+    };
     app.querySelector('#addTransfer').onclick = async () => {
       const cats = await api(`/categories?${qLoc()}`);
       const opts = cats.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');

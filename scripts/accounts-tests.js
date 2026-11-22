@@ -204,6 +204,47 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   r = await client()('POST', `${path}/submit`, { amount: 100, category: 'Otro gasto', note: 'hielo2', location_id: MTY, account_id: bbvaTRC });
   chk('another sucursal\'s account is refused', 400, r.status);
 
+  console.log('== registering forgotten cashback on a past purchase ==');
+  const past = addDays(today, -10);
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: past, description: 'Súper viejo', amount: 500, invoiced: false, account_id: banorte });
+  const oldBuy = r.json.id;
+  r = await owner('POST', '/oneoff', { location_id: MTY, date: past, description: 'Súper viejo 2', amount: 300, invoiced: false, account_id: cash });
+  const oldBuy2 = r.json.id;
+  let list = (await owner('GET', `/cashback/purchases${L}&date=${past}`)).json;
+  chk('that day\'s purchases are listed', ['Súper viejo', 'Súper viejo 2'], list.filter(p => p.entry_type === 'oneoff').map(p => p.label));
+  const hebBefore = bal(MTY, heb);
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'earn', percent: 2, entry_type: 'oneoff', entry_id: oldBuy });
+  chk('earn attached to a past purchase: on its date, % of its total', [200, past, 10], [r.status, r.json.date, r.json.amount]);
+  chk('monedero grew by 10', true, near(bal(MTY, heb), hebBefore + 10));
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'earn', amount: 5, entry_type: 'oneoff', entry_id: oldBuy });
+  chk('a purchase that already has cashback is refused', 409, r.status);
+  list = (await owner('GET', `/cashback/purchases${L}&date=${past}`)).json;
+  chk('…and shows as already having it', true, list.find(p => p.id === oldBuy && p.entry_type === 'oneoff').has_cashback);
+  const cashPast = bal(MTY, cash);
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'redeem', amount: 20, entry_type: 'oneoff', entry_id: oldBuy2, note: 'se olvidó en caja' });
+  chk('forgotten redemption on a past purchase', 200, r.status);
+  chk('…gives the payer back what the monedero covered', true, near(bal(MTY, cash), cashPast + 20));
+  chk('…and the cost stays at full price', 300, q1('SELECT amount a FROM oneoff_costs WHERE id = ?', oldBuy2).a);
+  chk('note kept', 'se olvidó en caja', q1(`SELECT note n FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ?`, oldBuy2).n);
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'redeem', amount: bal(MTY, heb) + 1, date: past });
+  chk('a past redemption still cannot exceed the balance', 400, r.status);
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'earn', amount: 7, date: addDays(today, 1) });
+  chk('future date refused', 400, r.status);
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'earn', percent: 5, date: past });
+  chk('a % without a purchase is refused', 400, r.status);
+  const b0 = bal(MTY, heb);
+  r = await owner('POST', '/cashback', { location_id: MTY, account_id: heb, type: 'earn', amount: 7, date: past, note: 'bono' });
+  chk('unattached bonus on a past date', [200, past], [r.status, q1(`SELECT date d FROM cashback_transactions WHERE note = 'bono'`).d]);
+  chk('…adds to the balance', true, near(bal(MTY, heb), b0 + 7));
+  const bonusId = q1(`SELECT id FROM cashback_transactions WHERE note = 'bono'`).id;
+  chk('deleting it works', 200, (await owner('DELETE', `/cashback/${bonusId}${L}`)).status);
+  // spend the whole balance, then try to delete an earn that funded it
+  await owner('POST', '/oneoff', { location_id: MTY, date: today, description: 'Todo', amount: bal(MTY, heb), invoiced: false, account_id: heb });
+  const spentEarn = q1(`SELECT id FROM cashback_transactions WHERE entry_type='oneoff' AND entry_id = ?`, oldBuy).id;
+  r = await owner('DELETE', `/cashback/${spentEarn}${L}`);
+  chk('deleting an earn that was already spent is refused', [400, 1], [r.status, q1('SELECT COUNT(*) c FROM cashback_transactions WHERE id = ?', spentEarn).c]);
+  chk('profit untouched by any of it', true, near(calc.summary(MTY, past, past).costs.total, 800));
+
   console.log('== accounts page carries card status ==');
   const v = (await owner('GET', `/accounts-view${L}&granularity=day`)).json;
   chk('cards listed with their status', ['Banorte Oro', 'BBVA Azul', 'HEB Monedero'], v.cards.map(c => c.name));

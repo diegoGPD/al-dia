@@ -42,7 +42,8 @@ module.exports = (r) => {
     view.cashbackMoves = db.prepare(
       `SELECT ct.*, a.name account_name,
               CASE ct.entry_type WHEN 'oneoff' THEN (SELECT description FROM oneoff_costs WHERE id = ct.entry_id)
-                                 WHEN 'compra' THEN 'Compra #' || ct.entry_id END entry_label
+                                 WHEN 'compra' THEN (SELECT 'Compra' || COALESCE(' · ' || p.nombre, '') FROM compras c
+                                                     LEFT JOIN proveedores p ON p.id = c.proveedor_id WHERE c.id = ct.entry_id) END entry_label
          FROM cashback_transactions ct JOIN accounts a ON a.id = ct.account_id
         WHERE ct.location_id = ? AND ct.date BETWEEN ? AND ? ORDER BY ct.date DESC, ct.id DESC`)
       .all(req.locationId, bounds.start, end);
@@ -55,22 +56,90 @@ module.exports = (r) => {
     res.json(cards.options(req.locationId, { amount: num(req.query.amount), store: String(req.query.store || '') }));
   });
 
-  // A cashback movement not tied to a purchase (e.g. a bonus credited by the store).
-  r.post('/cashback', checkLocation, (req, res) => {
-    const date = !badDate(req.body.date) ? req.body.date : todayStr();
-    try {
-      const row = cards.checkCashback(req.locationId, { ...req.body }, Number(req.body.amount) || 0, null);
-      db.prepare(`INSERT INTO cashback_transactions (location_id, account_id, type, amount, rate, date, note) VALUES (?,?,?,?,?,?,?)`)
-        .run(req.locationId, row.account_id, row.type, row.amount, row.rate, date, String(req.body.note || '').trim() || null);
-      res.json({ ok: true });
-    } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+  // ---- registering cashback after the fact --------------------------------
+  // Someone forgot to log it: register it on its real (past) date, attached to
+  // the purchase it came with, so a forgotten redemption also corrects what
+  // the card or bank actually paid. Or unattached: a store bonus / correction.
+  const entryOf = (type, id, loc) => type === 'oneoff'
+    ? db.prepare(`SELECT o.id, o.date, o.amount total, o.account_id, o.description label FROM oneoff_costs o
+        WHERE o.id = ? AND o.location_id = ? AND NOT EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id)`).get(id, loc)
+    : type === 'compra'
+      ? db.prepare(`SELECT c.id, c.fecha date, c.account_id, (SELECT COALESCE(SUM(total_linea),0) FROM compra_lineas WHERE compra_id = c.id) total,
+          'Compra' || COALESCE(' · ' || p.nombre, '') label FROM compras c LEFT JOIN proveedores p ON p.id = c.proveedor_id
+          WHERE c.id = ? AND c.location_id = ?`).get(id, loc)
+      : null;
+
+  // The purchases of one day, to attach a forgotten cashback to.
+  r.get('/cashback/purchases', checkLocation, (req, res) => {
+    const date = !badDate(req.query.date) ? req.query.date : todayStr();
+    const withCb = (type, rows) => rows.map(x => ({ ...x, entry_type: type, has_cashback: !!cards.existingFor(type, x.id) }));
+    res.json([
+      ...withCb('compra', db.prepare(`SELECT c.id, c.fecha date, a.name account_name, c.account_id,
+          (SELECT COALESCE(SUM(total_linea),0) FROM compra_lineas WHERE compra_id = c.id) total,
+          'Compra' || COALESCE(' · ' || p.nombre, '') label
+        FROM compras c LEFT JOIN proveedores p ON p.id = c.proveedor_id LEFT JOIN accounts a ON a.id = c.account_id
+        WHERE c.location_id = ? AND c.fecha = ? ORDER BY c.id`).all(req.locationId, date)),
+      ...withCb('oneoff', db.prepare(`SELECT o.id, o.date, a.name account_name, o.account_id, o.amount total, o.description label
+        FROM oneoff_costs o LEFT JOIN accounts a ON a.id = o.account_id
+        WHERE o.location_id = ? AND o.date = ? AND NOT EXISTS (SELECT 1 FROM compra_lineas cl WHERE cl.oneoff_cost_id = o.id)
+        ORDER BY o.id`).all(req.locationId, date))
+    ]);
   });
+
+  /* body: { account_id, type: 'earn'|'redeem', amount? | percent?, date?, note?,
+             entry_type?: 'oneoff'|'compra', entry_id? }
+     Attached: takes the purchase's date, % is of its total, and a redemption
+     lowers what the purchase's payer was charged. Refused if that purchase
+     already has cashback (edit that one instead) or a monedero would go below
+     zero. Unattached: its own date, never in the future. */
+  r.post('/cashback', checkLocation, (req, res) => {
+    const b = req.body;
+    db.exec('BEGIN');
+    try {
+      let row, date, entry = null;
+      if (b.entry_type) {
+        entry = entryOf(b.entry_type, Number(b.entry_id), req.locationId);
+        if (!entry) throw cards.fail('No encontré esa compra en esta sucursal.', 404);
+        if (cards.existingFor(b.entry_type, entry.id)) throw cards.fail('Esa compra ya tiene cashback registrado; edítalo o bórralo primero.', 409);
+        row = cards.checkCashback(req.locationId, b, entry.total, entry.account_id);
+        date = entry.date;
+        cards.saveFor(b.entry_type, entry.id, date, row);
+      } else {
+        date = !badDate(b.date) ? b.date : todayStr();
+        if (date > todayStr()) throw cards.fail('La fecha no puede ser futura.');
+        if (b.percent !== undefined && b.percent !== null && b.percent !== '') throw cards.fail('Un % necesita la compra a la que pertenece; sin compra escribe el monto.');
+        row = cards.checkCashback(req.locationId, b, Number(b.amount) || 0, null);
+        db.prepare(`INSERT INTO cashback_transactions (location_id, account_id, type, amount, rate, date, note) VALUES (?,?,?,?,?,?,?)`)
+          .run(req.locationId, row.account_id, row.type, row.amount, null, date, String(b.note || '').trim() || null);
+      }
+      if (entry && b.note) db.prepare(`UPDATE cashback_transactions SET note = ? WHERE entry_type = ? AND entry_id = ?`)
+        .run(String(b.note).trim() || null, b.entry_type, entry.id);
+      cards.assertNoOverdraw([row.account_id]);
+      db.exec('COMMIT');
+      res.json({ ok: true, amount: row.amount, date });
+    } catch (e) {
+      db.exec('ROLLBACK');
+      if (e.expose) return res.status(e.status || 400).json({ error: e.message });
+      throw e;
+    }
+  });
+
+  // Any cashback can be removed here (attached ones too), unless the monedero
+  // would end below zero — e.g. an earn that was already spent.
   r.delete('/cashback/:id', checkLocation, (req, res) => {
     const c = db.prepare('SELECT * FROM cashback_transactions WHERE id = ? AND location_id = ?').get(Number(req.params.id), req.locationId);
     if (!c) return res.status(404).json({ error: 'No encontrado' });
-    if (c.entry_id) return res.status(409).json({ error: 'Este cashback va con una compra; edítalo desde la compra.' });
-    db.prepare('DELETE FROM cashback_transactions WHERE id = ?').run(c.id);
-    res.json({ ok: true });
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM cashback_transactions WHERE id = ?').run(c.id);
+      cards.assertNoOverdraw([c.account_id]);
+      db.exec('COMMIT');
+      res.json({ ok: true });
+    } catch (e) {
+      db.exec('ROLLBACK');
+      if (e.expose) return res.status(e.status || 400).json({ error: `${e.message} Ese cashback ya se usó.` });
+      throw e;
+    }
   });
 
   // Manual balance correction: sets the balance to the value given by
