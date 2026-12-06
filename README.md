@@ -127,6 +127,17 @@ Credit and cashback accounts can be **shared** across sucursales: one row per su
 
 Tests: `node scripts/accounts-tests.js`. Migration dry run: `scripts/accounts-migration-dryrun.js` (snapshot with the old code, snapshot after with the new, compare every row and every account/period total).
 
+## Checador (registro electrónico de jornada)
+
+LFT art. 132 fr. XXXIV (DOF 1 may 2026): each employee's start and end of work, recorded electronically and deliverable to the authority. As of December 2026 the STPS general rules (scope, exceptions) are still unpublished — re-check before relying on retention or format.
+
+- **Kiosk at `/checador`** on the sucursal tablet already registered for `/gerente` (same device cookie). Big clock, 4-digit PIN pad; the employee sees their name and *Marcar ENTRADA / SALIDA* (toggle from their last mark; an entrada older than 16 h counts as without salida and the next mark is a new entrada). First use asks them to **accept** the mechanism (`employees.clock_accepted_at`), which gives the record full evidentiary value. 5 wrong PINs lock the tablet for a minute.
+- **Time that counts:** the server's when the mark arrives. **Offline**, marks wait on the tablet (each with an id: retries never duplicate) and on upload the tablet time is corrected by the tablet-vs-server clock offset measured then; flagged `offline`, both times kept, never in the future.
+- **Nothing is ever updated or deleted** in `time_clock_events`: corrections (`correction`, `void`, `manual`) are new rows pointing at the mark they change, with the gerente/owner and a mandatory reason.
+- **Gerente view** (tablet, gerente PIN → *Checador*): who's in, out or missing per day; correct / void / add with a reason (two taps); CSV report. **Owner**: PIN per employee (Team → ✎), CSV report on the Team page.
+- **Report** (CSV, UTF-8 with BOM for Excel): every effective mark with origin (tablet / sin conexión / agregada por gerente), original time and corrections with who and why, voided marks listed as ANULADA, and each employee's acceptance date.
+- PIN hashes never leave the server. Nothing here touches costs or `calc.summary()`; payroll from hours is out of scope.
+
 ## Inventario (insumos + compras)
 Purchase-side cost tracking: what was bought, how much, at what price per kg / litro / pieza. No recipes, yields, counts or stock — `cantidad_base` is stored on every line so those can be built on top later.
 

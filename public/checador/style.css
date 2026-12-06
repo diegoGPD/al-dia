@@ -1,0 +1,43 @@
+/* Checador — wall-mounted cheap Android tablet, used standing up from a
+   metre away. Huge type, huge targets, no hover, no animation. */
+:root { --green: #236448; --deep: #034a2e; --cream: #fdfeef; --orange: #ec562b;
+  --bg: #034a2e; --ink: #fdfeef; --muted: rgba(253,254,239,.65); --red: #ff8a7a; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { background: var(--bg); color: var(--ink); font: 20px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+.screen { height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 18px; gap: 14px; text-align: center; }
+.note { font-size: 24px; color: var(--muted); max-width: 640px; }
+.bar { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px; font-size: 16px; color: var(--muted); }
+.sync { display: flex; align-items: center; gap: 8px; }
+.sync i { width: 12px; height: 12px; border-radius: 50%; background: #7ddc9c; display: inline-block; }
+.sync.pending i { background: #ffb347; }
+.sync.off i { background: #9aa39e; }
+.clock { font-size: clamp(64px, 13vw, 132px); font-weight: 800; letter-spacing: -2px; font-variant-numeric: tabular-nums; line-height: 1; }
+.date { font-size: clamp(20px, 3vw, 28px); color: var(--muted); margin-top: -6px; }
+.date::first-letter { text-transform: uppercase; }
+.dots { display: flex; gap: 18px; margin: 10px 0 4px; }
+.dots i { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--cream); display: block; }
+.dots i.on { background: var(--cream); }
+.msg { min-height: 1.4em; font-size: 20px; color: var(--red); font-weight: 600; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: min(420px, 92vw); }
+.pad button { height: clamp(64px, 11vh, 92px); border-radius: 20px; border: 0; background: rgba(253,254,239,.12);
+  font-size: clamp(28px, 4.5vw, 40px); font-weight: 700; }
+.pad button:active { background: rgba(253,254,239,.3); }
+.pad .ghost { background: transparent; font-size: 22px; color: var(--muted); }
+.hello { font-size: clamp(36px, 6vw, 60px); font-weight: 800; }
+.kind { font-size: clamp(22px, 3.4vw, 30px); color: var(--muted); }
+.big { width: min(520px, 92vw); height: 120px; border-radius: 26px; border: 0; font-size: 40px; font-weight: 800; }
+.big.in { background: #7ddc9c; color: var(--deep); }
+.big.out { background: var(--orange); color: #fff; }
+.big.ok { background: var(--cream); color: var(--deep); }
+.link { background: none; border: 0; color: var(--muted); font-size: 22px; padding: 14px 24px; text-decoration: underline; }
+.warn { background: rgba(255,179,71,.18); border: 2px solid #ffb347; border-radius: 16px; padding: 12px 16px; font-size: 19px; max-width: 560px; }
+.accept { background: rgba(253,254,239,.1); border-radius: 18px; padding: 18px 22px; font-size: 21px; max-width: 620px; text-align: left; }
+.done { font-size: clamp(40px, 7vw, 72px); font-weight: 800; }
+.done small { display: block; font-size: clamp(22px, 3.4vw, 32px); font-weight: 600; color: var(--muted); margin-top: 8px; }
+.check { width: 110px; height: 110px; border-radius: 50%; background: #7ddc9c; color: var(--deep); font-size: 70px; font-weight: 900;
+  display: flex; align-items: center; justify-content: center; }
+.check.out { background: var(--orange); color: #fff; }
+.check.queued { background: #ffb347; }

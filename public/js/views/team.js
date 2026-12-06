@@ -210,6 +210,15 @@
         </div>
       </div>
 
+      ${isOwner() ? `<details class="card" id="clockBox" style="margin-top:14px">
+        <summary class="card-title">🕘 Checador (registro de jornada)</summary>
+        <p class="hint">Cada empleado marca entrada y salida con su PIN en la tablet de la sucursal, en <strong>/checador</strong>
+          (la misma tablet registrada para la vista de gerente). El PIN se asigna al editar al empleado (✎).
+          Las correcciones las hace el gerente en su vista, con motivo; nunca se borra la marca original.</p>
+        <div class="row2"><label>Desde<input type="date" id="clkFrom" value="${addDays(today(), -13)}"></label>
+          <label>Hasta<input type="date" id="clkTo" value="${today()}" max="${today()}"></label></div>
+        <button class="btn" id="clkCsv">⬇ Reporte CSV para la autoridad</button>
+      </details>` : ''}
       <details class="card" id="rosterBox" style="margin-top:14px">
         <summary class="card-title">Manage employees (${roster.filter(e => !e.former).length})</summary>
         ${roster.map(e => `
@@ -218,7 +227,8 @@
               ${e.tag_name ? `<span class="tag-chip"><i class="tag-dot" style="background:${e.tag_color}"></i>${esc(e.tag_name)}</span>` : ''}
               <div class="hint">${e.tag_name ? '' : esc(e.position || '—') + ' · '}${e.pay_type === 'salary' ? `${money(e.rate)}/week salary` : `${money2(e.rate)}/hour`}
                 · since ${e.start_date ? fmtDate(e.start_date, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}${
-                e.end_date ? ` until ${fmtDate(e.end_date, { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}</div></div>
+                e.end_date ? ` until ${fmtDate(e.end_date, { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}${
+                isOwner() ? ` · checador: ${e.has_pin ? 'PIN listo' : 'sin PIN'}` : ''}</div></div>
             <div class="list-right">
               <button class="icon-btn edit-emp" aria-label="Edit">✎</button>
               <button class="icon-btn danger del-emp" aria-label="Remove">✕</button>
@@ -251,6 +261,11 @@
   });
 
   registerRoute('schedule_bind', (app) => {
+    const clk = app.querySelector('#clkCsv');
+    if (clk) clk.onclick = () => {
+      const from = app.querySelector('#clkFrom').value, to = app.querySelector('#clkTo').value;
+      location.href = `/api/timeclock/report.csv?${qLoc()}&from=${from}&to=${to}`;
+    };
     const rerender = () => render();
 
     // Re-paint just the grid from memory — no network, no page reload.
@@ -589,6 +604,9 @@
             <input type="date" name="end_date" value="${e.end_date || ''}"></label>
         </div>
         <p class="hint">They only count toward labor cost between these dates, whatever the schedule says.</p>
+        ${isOwner() ? `<label>PIN del checador <span class="hint">(4 dígitos${e.has_pin ? ' · ya tiene uno; escribe otro para cambiarlo' : ''})</span>
+          <input name="clock_pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" placeholder="${e.has_pin ? '••••' : '1234'}"></label>
+          ${e.has_pin ? '<label class="inv-toggle"><input type="checkbox" name="clear_pin">Quitar su PIN (ya no podrá marcar)</label>' : ''}` : ''}
         <div class="modal-actions">
           <button type="button" class="btn" data-close>Cancel</button>
           <button type="submit" class="btn primary">Save</button>
@@ -604,6 +622,9 @@
             tag_id: Number(f.get('tag_id')) || null,
             pay_type: f.get('pay_type'), rate: Number(f.get('rate')),
             start_date: f.get('start_date') || undefined, end_date: f.get('end_date') || null } });
+          const pin = (f.get('clock_pin') || '').trim();
+          if (pin || f.get('clear_pin') === 'on')
+            await api(`/employees/${e.id}/pin?${qLoc()}`, { method: 'PUT', body: { location_id: state.locationId, pin: f.get('clear_pin') === 'on' ? null : pin } });
           close(); toast('Saved'); render();
         } catch (err) { toast(err.message, true); }
       };

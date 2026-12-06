@@ -43,6 +43,8 @@ function scheduleData(locationId, weekMonday) {
     employees.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  // The checador PIN hash never leaves the server.
+  for (const e of employees) { e.has_pin = !!e.pin_hash; delete e.pin_hash; }
   const perEmployee = employees.map(e => {
     // Only turns on days this person was actually employed count.
     const own = turns.filter(t => t.employee_ids.includes(e.id) && activeOn(e, t.date));
@@ -101,7 +103,8 @@ module.exports = (r) => {
       `SELECT e.*, t.name tag_name, t.color tag_color FROM employees e
        LEFT JOIN staff_tags t ON t.id = e.tag_id
        WHERE e.location_id = ? AND e.active = 1 ORDER BY e.name`).all(req.locationId);
-    const withFlag = rows.map(e => ({ ...e, former: e.end_date && e.end_date < today ? 1 : 0 }));
+    // The checador PIN hash never leaves the server; only whether there is one.
+    const withFlag = rows.map(({ pin_hash, ...e }) => ({ ...e, has_pin: !!pin_hash, former: e.end_date && e.end_date < today ? 1 : 0 }));
     res.json(req.query.former === '1' ? withFlag : withFlag.filter(e => !e.former));
   });
 

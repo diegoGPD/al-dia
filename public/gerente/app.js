@@ -206,12 +206,101 @@
       <button class="b1" data-act="goScan"><span class="ico">📷</span>Escanear tarjeta</button>
       <button class="b2" data-act="goExpense"><span class="ico">💵</span>Agregar gasto</button>
       <button class="b3" data-act="goChecklists"><span class="ico">✅</span>Apertura / Cierre</button>
+      <button class="b4" data-act="goChecador"><span class="ico">🕘</span>Checador<small>Entradas y salidas del equipo</small></button>
     </div>
     ${pend ? `<p class="sync pending" style="margin-top:14px">${pend} marcas del checklist guardadas en la tablet, pendientes de enviar. Se envían solas al volver el wifi.</p>` : ''}`;
   };
   ACT.goScan = () => go('scan');
   ACT.goExpense = () => go('expense');
   ACT.goChecklists = () => go('checklists');
+  ACT.goChecador = () => go('checador', { date: null });
+
+  // ======================================================= 4. CHECADOR =====
+  // Who clocked in today, corrections (a reason is required; the original
+  // mark is never changed — the correction is recorded on its own) and the
+  // report for an inspector. The kiosk itself lives at /checador.
+  const tLabel = t => t === 'in' ? 'Entrada' : 'Salida';
+  const nowLocal = () => new Date(Date.now() - 6 * 3600e3).toISOString().slice(11, 16);
+  VIEWS.checador = () => {
+    const d = S.p.data;
+    if (!d) return backBtn() + '<div class="card"><div class="big-note">Cargando…</div></div>';
+    const f = S.p.form;
+    const status = { in: ['Trabajando', 'ok'], out: ['Ya salió', ''], none: ['Sin marcas', 'warn'], no_out: ['Entrada sin salida', 'bad'] };
+    const formHtml = (emp) => !f || f.employee_id !== emp.id ? '' : `<div class="card" style="background:var(--warn-bg);margin:8px 0">
+        <b>${f.action === 'add' ? 'Agregar marca' : f.action === 'void' ? 'Anular esta marca' : 'Corregir marca'}</b>
+        ${f.action !== 'void' ? `<div class="row" style="margin:10px 0">
+          <button class="chip ${f.type === 'in' ? 'on' : ''}" data-act="ckType" data-t="in">Entrada</button>
+          <button class="chip ${f.type === 'out' ? 'on' : ''}" data-act="ckType" data-t="out">Salida</button>
+          <input class="in" id="ckTime" type="time" value="${esc(f.time)}" style="max-width:160px"></div>` : '<p class="hint">La marca queda en el registro como anulada, con tu nombre y el motivo.</p>'}
+        <input class="in" id="ckReason" placeholder="Motivo (obligatorio)" value="${esc(f.reason || '')}" autocomplete="off">
+        <div class="row" style="margin-top:10px"><button class="btn primary" data-act="ckSave">${f.sure ? '¿Seguro? Guardar' : 'Guardar'}</button>
+          <button class="btn" data-act="ckCancel">Cancelar</button></div></div>`;
+    return `${backBtn()}
+      <div class="card">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <button class="btn small" style="flex:0 0 64px" data-act="ckDay" data-k="-1">‹</button>
+          <div class="title" style="font-size:22px;flex:1;text-align:center">${d.date === d.today ? 'Hoy' : esc(d.date)}</div>
+          <button class="btn small" style="flex:0 0 64px" data-act="ckDay" data-k="1" ${d.date >= d.today ? 'disabled' : ''}>›</button></div>
+        ${d.employees.length ? d.employees.map(e => `<div class="list-item" style="flex-wrap:wrap">
+            <div class="grow"><b>${esc(e.name)}</b> <span class="pill ${status[e.status][1]}">${status[e.status][0]}</span>
+              ${e.accepted ? '' : '<span class="hint"> · aún no acepta el registro</span>'}
+              <div class="hint">${e.events.map(v => `${tLabel(v.type)} ${v.time}${v.offline ? ' 📴' : ''}${v.corrected ? ' ✎' : ''}${v.kind === 'manual' ? ' (agregada)' : ''}
+                <button class="btn small" style="min-height:36px;padding:0 10px" data-act="ckFix" data-id="${v.id}" data-emp="${e.id}" data-t="${v.type}" data-time="${v.time}">Corregir</button>
+                <button class="btn small" style="min-height:36px;padding:0 10px" data-act="ckVoid" data-id="${v.id}" data-emp="${e.id}">Anular</button>`).join(' · ') || 'Sin marcas este día'}</div></div>
+            <button class="btn small" data-act="ckAdd" data-emp="${e.id}">+ Marca</button>
+            <div style="flex-basis:100%">${formHtml(e)}</div></div>`).join('')
+          : '<p class="hint">Nadie tiene PIN de checador todavía. El dueño lo asigna en Equipo → empleado.</p>'}
+        <p class="hint" style="margin-top:10px">📴 = marcada sin internet (hora de la tablet ajustada) · ✎ = corregida. Las correcciones nunca borran la marca original.</p>
+      </div>
+      <div class="card"><div class="title" style="font-size:20px">Reporte para la autoridad</div>
+        <div class="row" style="margin:10px 0"><input class="in" type="date" id="ckFrom" value="${esc(S.p.from || '')}">
+          <input class="in" type="date" id="ckTo" value="${esc(S.p.to || d.today)}"></div>
+        <button class="btn" data-act="ckReport">⬇ Descargar CSV</button>
+        <p class="hint">Todas las marcas del periodo con origen, correcciones, anuladas y fecha de aceptación de cada empleado.</p></div>
+      <p><button class="btn full" data-act="ckKiosk">Abrir la pantalla del checador en esta tablet</button></p>`;
+  };
+  AFTER.checador = async () => {
+    if (!S.p.data) {
+      try { const data = await api('GET', '/g/checador' + (S.p.date ? `?date=${S.p.date}` : ''));
+        if (S.view === 'checador') { S.p.data = data; if (!S.p.from) S.p.from = new Date(Date.parse(data.today) - 13 * 864e5).toISOString().slice(0, 10); render(); } }
+      catch (e) { toast(e.offline ? 'Sin conexión. El checador del gerente necesita internet.' : e.message, true); }
+      return;
+    }
+    const t = document.getElementById('ckTime'), r = document.getElementById('ckReason');
+    if (t) t.oninput = () => { S.p.form.time = t.value; };
+    if (r) r.oninput = () => { S.p.form.reason = r.value; };
+  };
+  ACT.ckDay = el => {
+    const d = new Date(Date.parse(S.p.data.date) + Number(el.dataset.k) * 864e5).toISOString().slice(0, 10);
+    go('checador', { date: d, from: S.p.from, to: S.p.to });
+  };
+  ACT.ckAdd = el => { S.p.form = { action: 'add', employee_id: Number(el.dataset.emp), type: 'in', time: nowLocal() }; render(); };
+  ACT.ckFix = el => { S.p.form = { action: 'fix', employee_id: Number(el.dataset.emp), event_id: Number(el.dataset.id), type: el.dataset.t, time: el.dataset.time }; render(); };
+  ACT.ckVoid = el => { S.p.form = { action: 'void', employee_id: Number(el.dataset.emp), event_id: Number(el.dataset.id) }; render(); };
+  ACT.ckType = el => { S.p.form.type = el.dataset.t; render(); };
+  ACT.ckCancel = () => { S.p.form = null; render(); };
+  ACT.ckSave = async el => {
+    const f = S.p.form;
+    if (!f.reason || f.reason.trim().length < 3) return toast('Escribe el motivo.', true);
+    if (!f.sure) { f.sure = true; return render(); }        // two taps, no browser dialog
+    el.disabled = true;
+    try {
+      const r = await api('POST', '/g/checador/correct', { ...f, date: S.p.data.date, view_date: S.p.data.date });
+      S.p.data.employees = r.employees; S.p.form = null; toast('Corrección guardada'); render();
+    } catch (e) { el.disabled = false; f.sure = false; toast(e.offline ? 'Sin conexión: la corrección no se guardó.' : e.message, true); render(); }
+  };
+  ACT.ckReport = async () => {
+    const from = document.getElementById('ckFrom').value, to = document.getElementById('ckTo').value;
+    S.p.from = from; S.p.to = to;
+    try {
+      const res = await fetch(`/api/g/checador/report.csv?from=${from}&to=${to}`, { credentials: 'same-origin', headers: { 'X-Gerente': S.session.token } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'No se pudo generar');
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a'); a.href = url; a.download = `checador-${from}-a-${to}.csv`; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { toast(e.message, true); }
+  };
+  ACT.ckKiosk = () => { location.href = '/checador/'; };
 
   // =========================================================== 1. SCAN =====
   let stream = null, scanning = false, lastHit = { code: '', at: 0 }, detector = null, autoBack = null;

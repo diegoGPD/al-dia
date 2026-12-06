@@ -989,4 +989,36 @@ db.exec(`CREATE TABLE IF NOT EXISTS pd_payment_map (
 if (db.prepare("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='pd_orders'").get() && !hasColumn('pd_orders', 'category_id'))
   db.exec('ALTER TABLE pd_orders ADD COLUMN category_id INTEGER REFERENCES revenue_categories(id)');
 
+// ---- Checador (registro electrónico de jornada, LFT art. 132 fr. XXXIV) ----
+// The employee's own 4-digit PIN (hashed) and when they accepted the
+// mechanism (gives the record full evidentiary value). Nullable: nothing
+// changes for anyone until a PIN is set.
+if (!hasColumn('employees', 'pin_hash')) db.exec('ALTER TABLE employees ADD COLUMN pin_hash TEXT');
+if (!hasColumn('employees', 'clock_accepted_at')) db.exec('ALTER TABLE employees ADD COLUMN clock_accepted_at TEXT');
+// Every mark, correction and void is its own row; nothing is ever updated or
+// deleted. kind: mark (the employee at the tablet), manual (a gerente adds a
+// forgotten one), correction (replaces the time/type of `corrects_event_id`),
+// void (cancels it). Times are UTC ISO. event_ts is the time that counts:
+// the server's when the mark arrived online; offline, the tablet's time
+// adjusted by the clock offset measured at upload (offline = 1).
+db.exec(`CREATE TABLE IF NOT EXISTS time_clock_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  employee_id INTEGER NOT NULL REFERENCES employees(id),
+  kind TEXT NOT NULL CHECK (kind IN ('mark','manual','correction','void')),
+  type TEXT CHECK (type IN ('in','out')),
+  event_ts TEXT,
+  server_ts TEXT NOT NULL,
+  device_ts TEXT,
+  offline INTEGER NOT NULL DEFAULT 0,
+  client_uid TEXT UNIQUE,
+  tablet_id INTEGER REFERENCES tablets(id),
+  corrects_event_id INTEGER REFERENCES time_clock_events(id),
+  gerente_id INTEGER REFERENCES gerentes(id),
+  user_id INTEGER REFERENCES users(id),
+  reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tce_emp ON time_clock_events(employee_id, event_ts);
+CREATE INDEX IF NOT EXISTS idx_tce_loc ON time_clock_events(location_id, event_ts);`);
+
 module.exports = { db, DATA_DIR, createLocation };

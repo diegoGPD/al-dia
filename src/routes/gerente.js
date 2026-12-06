@@ -520,4 +520,4 @@ function staffRoutes(r) {
   });
 }
 
-module.exports = { publicRoutes, staffRoutes, tabletFrom };
+module.exports = { publicRoutes, staffRoutes, tabletFrom, requireGerente };

@@ -11,6 +11,7 @@ require('./routes/webhooks').publicRoutes(r); // tokened POS inbound webhook
 require('./routes/external').publicRoutes(r); // kitchen feed (own read-only token)
 require('./routes/gerente').publicRoutes(r);  // shared tablet: device cookie + gerente PIN
 require('./routes/inventario').publicRoutes(r); // gerente purchase capture: personal phone link + PIN
+require('./routes/timeclock').publicRoutes(r);  // checador kiosk (tablet cookie + employee PIN) and gerente view
 
 r.use(requireAuth);               // everything below needs a session
 
@@ -28,6 +29,7 @@ require('./routes/categories')(r);// the four configurable groups
 require('./routes/logs')(r);      // revenue, day costs, recurring, one-offs, import
 require('./routes/money')(r);     // accounts view, transfers, balance corrections
 require('./routes/team')(r);      // roster + weekly schedule
+require('./routes/timeclock').staffRoutes(r); // checador: employee PINs, day view, corrections, report
 require('./routes/analytics')(r); // dashboard, forecast, insights, goals, compare
 
 module.exports = r;
