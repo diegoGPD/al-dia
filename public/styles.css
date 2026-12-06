@@ -447,9 +447,18 @@ details[open].card > summary { margin-bottom: 12px; }
   .stat-card.wide { grid-column: 1 / -1; }
 }
 
-/* Day view bars on the home chart */
-.ch-bar.rev { fill: var(--green); }
-.ch-bar.cost { fill: var(--red); }
-.ch-bar.net { fill: #2a9d8f; }
+/* Home chart (follows the page period): bars, hover areas, tooltip */
+.pc-wrap { position: relative; }
+.pc-bar.rev { fill: var(--green); }
+.pc-bar.cost { fill: var(--red); }
+.pc-bar.net { fill: #2a9d8f; }
+.pc-hit { fill: transparent; cursor: pointer; }
+.pc-hit:hover { fill: rgba(0,0,0,.03); }
+.pc-guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.pc-tip { position: absolute; z-index: 5; pointer-events: none; background: #fff; border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,.12); padding: 8px 10px; font-size: 13px; min-width: 170px; }
+.pc-tip b { display: block; margin-bottom: 4px; }
+.pc-tip div { display: flex; align-items: center; gap: 4px; line-height: 1.6; }
+.pc-tip div span { margin-left: auto; font-weight: 700; padding-left: 12px; }
 .ch-val { font-weight: 700; fill: var(--ink, #1e2a26); }
 .legend .dot.net { background: #2a9d8f; }

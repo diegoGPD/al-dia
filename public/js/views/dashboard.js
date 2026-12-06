@@ -15,22 +15,53 @@
     : state.granularity === 'month' ? 'This month, day by day'
     : 'This period, day by day';
 
-  function barChart(bars) {
-    const W = 640, H = 200, PAD = { l: 8, r: 8, t: 22, b: 26 };
+  // Bars and the day-by-day line both carry their numbers in data-tip, read
+  // by bindChartTips() for the hover / tap tooltip.
+  const tipFor = (title, lines) => esc(JSON.stringify({ title, lines }));
+
+  function barChart(bars, title) {
+    const W = 640, H = 200, PAD = { l: 8, r: 8, t: 24, b: 26 };
     const vals = bars.map(b => b.value);
     const max = Math.max(...vals, 0), min = Math.min(...vals, 0);
     const span = (max - min) || 1;
     const y = v => PAD.t + (max - v) / span * (H - PAD.t - PAD.b);
-    const slot = (W - PAD.l - PAD.r) / bars.length, bw = Math.min(110, slot * 0.55);
-    return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${esc(bars.map(b => b.label + ' ' + money(b.value)).join(', '))}">
+    const slot = (W - PAD.l - PAD.r) / bars.length, bw = Math.min(120, slot * 0.55);
+    const tip = tipFor(title, bars.map(b => [b.label, b.value, b.cls]));
+    return `<div class="pc-wrap" data-tip="${tip}">
+      <svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${esc(bars.map(b => b.label + ' ' + money(b.value)).join(', '))}">
       <line x1="${PAD.l}" y1="${y(0)}" x2="${W - PAD.r}" y2="${y(0)}" class="ch-axis"/>
       ${bars.map((b, i) => {
-        const cx = PAD.l + slot * i + slot / 2, top = Math.min(y(b.value), y(0)), h = Math.max(1, Math.abs(y(b.value) - y(0)));
-        return `<rect x="${cx - bw / 2}" y="${top}" width="${bw}" height="${h}" rx="6" class="ch-bar ${b.cls}"/>
-          <text x="${cx}" y="${b.value >= 0 ? top - 6 : top + h + 14}" text-anchor="middle" class="ch-label ch-val">${money(b.value)}</text>
-          <text x="${cx}" y="${H - 6}" text-anchor="middle" class="ch-label">${esc(b.label)}</text>`;
+        const cx = PAD.l + slot * i + slot / 2, top = Math.min(y(b.value), y(0)), h = Math.max(2, Math.abs(y(b.value) - y(0)));
+        return `<rect x="${cx - bw / 2}" y="${top}" width="${bw}" height="${h}" rx="8" class="pc-bar ${b.cls}"/>
+          <text x="${cx}" y="${b.value >= 0 ? top - 7 : top + h + 15}" text-anchor="middle" class="ch-label ch-val">${money(b.value)}</text>
+          <text x="${cx}" y="${H - 6}" text-anchor="middle" class="ch-label">${esc(b.label)}</text>
+          <rect x="${PAD.l + slot * i}" y="0" width="${slot}" height="${H}" class="pc-hit" data-i="${i}"/>`;
       }).join('')}
-    </svg>`;
+      </svg><div class="pc-tip" hidden></div></div>`;
+  }
+
+  function lineChart(rows) {
+    const W = 640, H = 200, PAD = { l: 8, r: 8, t: 12, b: 22 };
+    const max = Math.max(...rows.map(r => Math.max(r.revenue, r.costs)), 1);
+    const x = i => PAD.l + i * (W - PAD.l - PAD.r) / (rows.length - 1);
+    const y = v => PAD.t + (1 - v / max) * (H - PAD.t - PAD.b);
+    const line = key => rows.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r[key]).toFixed(1)}`).join('');
+    const area = `M${x(0)},${y(rows[0].revenue)} ${rows.map((r, i) => `L${x(i)},${y(r.revenue)}`).join(' ')} L${x(rows.length - 1)},${H - PAD.b} L${x(0)},${H - PAD.b} Z`;
+    const idx = rows.length <= 3 ? rows.map((_, i) => i) : [0, Math.floor((rows.length - 1) / 2), rows.length - 1];
+    const labels = idx.map(i =>
+      `<text x="${x(i)}" y="${H - 6}" class="ch-label" text-anchor="${i === 0 ? 'start' : i === rows.length - 1 ? 'end' : 'middle'}">${fmtDate(rows[i].date, { month: 'short', day: 'numeric' })}</text>`).join('');
+    const step = (W - PAD.l - PAD.r) / (rows.length - 1);
+    const tip = tipFor(null, rows.map(r => [fmtDate(r.date, { weekday: 'short', month: 'short', day: 'numeric' }), r.revenue, r.costs]));
+    return `<div class="pc-wrap" data-tip="${tip}" data-x="${esc(JSON.stringify(rows.map((_, i) => x(i) / W)))}">
+      <svg viewBox="0 0 ${W} ${H}" class="chart" preserveAspectRatio="none" role="img" aria-label="Money in and out, day by day">
+      <line x1="${PAD.l}" y1="${H - PAD.b}" x2="${W - PAD.r}" y2="${H - PAD.b}" class="ch-axis"/>
+      <path d="${area}" class="ch-area"/>
+      <path d="${line('revenue')}" class="ch-line rev"/>
+      <path d="${line('costs')}" class="ch-line cost"/>
+      <line class="pc-guide" x1="0" x2="0" y1="${PAD.t}" y2="${H - PAD.b}" style="display:none"/>
+      ${labels}
+      ${rows.map((r, i) => `<rect x="${Math.max(0, x(i) - step / 2)}" y="0" width="${step}" height="${H}" class="pc-hit" data-i="${i}"/>`).join('')}
+      </svg><div class="pc-tip" hidden></div></div>`;
   }
 
   function periodChart(d) {
@@ -39,15 +70,56 @@
       return barChart([
         { label: 'Money in', value: c.revenue, cls: 'rev' },
         { label: 'Money out', value: c.costs.total, cls: 'cost' },
-        { label: 'Kept', value: c.profit, cls: c.profit >= 0 ? 'net' : 'cost' }]);
+        { label: 'Kept', value: c.profit, cls: c.profit >= 0 ? 'net' : 'cost' }],
+        fmtDate(state.anchor, { weekday: 'long', month: 'short', day: 'numeric' }));
     }
     const rows = d.periodTrend || [];
     if (!rows.length) return '<div class="hint" style="padding:24px 0;text-align:center">Nothing yet — this period hasn\'t started.</div>';
     if (rows.length === 1) return barChart([
       { label: 'Money in', value: rows[0].revenue, cls: 'rev' },
-      { label: 'Money out', value: rows[0].costs, cls: 'cost' }]);
-    return trendChart(rows);
+      { label: 'Money out', value: rows[0].costs, cls: 'cost' },
+      { label: 'Kept', value: rows[0].revenue - rows[0].costs, cls: rows[0].revenue >= rows[0].costs ? 'net' : 'cost' }],
+      fmtDate(rows[0].date, { weekday: 'long', month: 'short', day: 'numeric' }));
+    return lineChart(rows);
   }
+
+  // Hover (or tap, on a phone) a day or a bar → its numbers in a tooltip.
+  function bindChartTips(app) {
+    app.querySelectorAll('.pc-wrap').forEach(wrap => {
+      const data = JSON.parse(wrap.dataset.tip), tipEl = wrap.querySelector('.pc-tip');
+      const xs = wrap.dataset.x ? JSON.parse(wrap.dataset.x) : null;
+      const guide = wrap.querySelector('.pc-guide');
+      const show = (i, ev) => {
+        let html;
+        if (xs) {                                    // day-by-day line: one day
+          const [label, inn, out] = data.lines[i], kept = inn - out;
+          html = `<b>${esc(label)}</b>
+            <div><i class="dot rev"></i>Money in <span>${money(inn)}</span></div>
+            <div><i class="dot cost"></i>Money out <span>${money(out)}</span></div>
+            <div><i class="dot net"></i>Kept <span class="${kept < 0 ? 'neg' : ''}">${money(kept)}</span></div>`;
+          const svg = wrap.querySelector('svg'), vx = xs[i] * 640;
+          guide.setAttribute('x1', vx); guide.setAttribute('x2', vx); guide.style.display = '';
+        } else {                                     // a day's bars: all three
+          html = `<b>${esc(data.title || '')}</b>` + data.lines.map(([label, v, cls]) =>
+            `<div><i class="dot ${cls}"></i>${esc(label)} <span class="${v < 0 ? 'neg' : ''}">${money(v)}</span></div>`).join('');
+        }
+        tipEl.innerHTML = html; tipEl.hidden = false;
+        const box = wrap.getBoundingClientRect();
+        const px = xs ? xs[i] * box.width : (ev.clientX - box.left);
+        // Beside the point, never on top of it: right of it, or left near the edge.
+        const w = tipEl.offsetWidth, gap = 14;
+        tipEl.style.left = (px + gap + w <= box.width ? px + gap : Math.max(0, px - gap - w)) + 'px';
+        tipEl.style.top = '4px';
+      };
+      const hide = () => { tipEl.hidden = true; if (guide) guide.style.display = 'none'; };
+      wrap.querySelectorAll('.pc-hit').forEach(h => {
+        h.addEventListener('mouseenter', ev => show(Number(h.dataset.i), ev));
+        h.addEventListener('click', ev => show(Number(h.dataset.i), ev));
+      });
+      wrap.addEventListener('mouseleave', hide);
+    });
+  }
+
   registerRoute('dashboard', async () => {
     const d = await fetchDashboard();
     const c = d.current, p = d.previous, be = d.breakEven;
@@ -214,6 +286,7 @@
   });
   registerRoute('dashboard_bind', (app) => {
     bindPeriodBar(app);
+    bindChartTips(app);
     // Back to today (custom ranges go back to the day view) with fresh numbers.
     // For the owner it first pulls today's PideDirecto orders, in case a
     // webhook was missed; if that isn't set up it just reloads.
