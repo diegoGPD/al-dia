@@ -24,7 +24,7 @@
     return q.toString();
   }
 
-  const TABS = [['resumen', 'Resumen'], ['precios', 'Precios'], ['compras', 'Compras'], ['catalogo', 'Catálogo'], ['proveedores', 'Proveedores'], ['accesos', 'Accesos'], ['ajustes', 'Ajustes']];
+  const TABS = [['resumen', 'Resumen'], ['faltantes', 'Por comprar'], ['niveles', 'Niveles'], ['precios', 'Precios'], ['compras', 'Compras'], ['catalogo', 'Catálogo'], ['proveedores', 'Proveedores'], ['accesos', 'Accesos'], ['ajustes', 'Ajustes']];
   const tabs = pend => `<div class="quick-actions" style="margin-bottom:12px">${TABS.map(([k, l]) =>
     `<button class="btn ${ui.tab === k ? 'primary' : ''} i-tab" data-tab="${k}">${l}${k === 'catalogo' && pend ? ` · ${pend}` : ''}</button>`).join('')}</div>`;
 
@@ -61,7 +61,9 @@
     } else if (ui.tab === 'compras') {
       const provs = await api('/inventario/proveedores');
       body = filtersHtml(provs, cat.categorias) + comprasHtml(await api(`/inventario/compras?${filterQuery()}`));
-    } else if (ui.tab === 'catalogo') body = catalogoHtml(cat);
+    } else if (ui.tab === 'faltantes') body = faltantesHtml(await api(`/inventario/faltantes?location=${state.locationId}`));
+    else if (ui.tab === 'niveles') body = nivelesHtml(await api(`/inventario/niveles?location=${state.locationId}`));
+    else if (ui.tab === 'catalogo') body = catalogoHtml(cat);
     else if (ui.tab === 'proveedores') body = proveedoresHtml(await api('/inventario/proveedores'));
     else if (ui.tab === 'accesos') {
       const [links, gs] = await Promise.all([api('/inventario/links'), api('/gerente-admin/gerentes')]);
@@ -187,6 +189,66 @@
       </div>`;
   }
 
+
+  // ------------------------------------------------- stock: niveles / faltantes
+  const locName = () => esc((state.me.locations.find(l => l.id === state.locationId) || {}).name || '');
+  const fmtQ = n => String(Math.round(Number(n) * 1000) / 1000);
+  const hace = c => !c ? 'nunca' : c.dias === 0 ? 'hoy' : c.dias === 1 ? 'ayer' : `hace ${c.dias} días`;
+  const utcToLocal = s => s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const nv = { q: '', solo: false, dirty: new Map() };
+
+  function faltantesHtml(f) {
+    const u = f.ultimo;
+    const head = `<div class="card highlight">
+        <div class="be-row"><span>Por comprar · ${locName()}</span><strong>${f.items.length} insumo${f.items.length === 1 ? '' : 's'}</strong></div>
+        <div class="hint">Último conteo: ${u ? `${hace(u)} (${utcToLocal(u.contado_en)}) por ${esc(u.quien)}${u.offline ? ' · 📴 sin internet' : ''}` : 'aún no hay conteos en esta sucursal'}.
+          Se calcula del último conteo + lo comprado después; el proveedor sale de las compras registradas.</div>
+        ${f.items.length ? '<button class="btn" id="sCopy" style="margin-top:10px">📋 Copiar lista para WhatsApp</button>' : ''}</div>`;
+    const total = f.items.reduce((s, i) => s + (i.costo_estimado || 0), 0);
+    const rows = f.items.map(i => {
+      const p = i.proveedor;
+      return `<div class="list-row"><div style="flex:1">
+          <strong>${i.urgente ? '<span class="pill" style="background:#fde2dc;color:#b3261e">Urgente</span> ' : ''}${esc(i.nombre)}</strong>
+          <div class="hint">Hay ${fmtQ(i.disponible)} ${esc(i.unidad)}${i.comprado_desde ? ` (contado ${fmtQ(i.contado)} + comprado ${fmtQ(i.comprado_desde)})` : ''} · mínimo ${fmtQ(i.minimo)} · recomendado ${fmtQ(i.recomendado)}${i.zona ? ' · ' + esc(i.zona) : ''}</div>
+          <div class="hint">${p ? `🏪 <b>${esc(p.nombre)}</b> · ${money2(p.precio)}/${esc(i.unidad)} · ${p.compras} compra${p.compras === 1 ? '' : 's'}, última ${dia(p.ultimo)}${p.fuente === 'esta sucursal' ? '' : ` · (${esc(p.fuente)})`}` : '🏪 Sin proveedor conocido'}
+            ${p && p.mas_barato ? `<br>💡 Más barato: <b>${esc(p.mas_barato.nombre)}</b> a ${money2(p.mas_barato.precio)}/${esc(i.unidad)} (última ${dia(p.mas_barato.ultimo)})` : ''}</div></div>
+        <div class="list-right" style="text-align:right"><strong>${fmtQ(i.falta)} ${esc(i.unidad)}</strong>
+          ${i.sugerido ? `<div class="hint">≈ ${i.sugerido.cantidad} ${esc(i.sugerido.presentacion)}</div>` : ''}
+          ${i.costo_estimado ? `<div class="hint">~${money(i.costo_estimado)}</div>` : ''}</div></div>`;
+    }).join('');
+    const sin = f.sin_contar.length ? `<div class="card"><div class="card-title">Nunca contados · ${f.sin_contar.length}</div>
+        <div class="hint">${f.sin_contar.map(s => esc(s.nombre)).join(', ')}</div></div>` : '';
+    const hist = (f.historial || []).length ? `<div class="card"><div class="card-title">Conteos</div>
+        ${f.historial.map(c => `<div class="list-row s-conteo" data-id="${c.id}" style="cursor:pointer"><div><strong>${utcToLocal(c.contado_en)}</strong>
+          <div class="hint">${esc(c.quien)} · ${c.lineas} insumo${c.lineas === 1 ? '' : 's'}${c.offline ? ' · 📴' : ''}</div></div><div class="list-right">Ver</div></div>`).join('')}</div>` : '';
+    return head + `<div class="card">${rows || '<div class="hint">Nada por comprar según el último conteo.</div>'}
+        ${total ? `<div class="be-row" style="margin-top:10px"><span>Estimado con el último precio</span><strong>${money(total)}</strong></div>` : ''}</div>` + sin + hist;
+  }
+
+  function nivelesHtml(d) {
+    const q = nv.q.trim().toLowerCase();
+    const list = d.insumos.filter(i => (!nv.solo || i.recomendado !== null || nv.dirty.has(i.id)) && (!q || i.nombre.toLowerCase().includes(q)));
+    const con = d.insumos.filter(i => i.recomendado !== null).length;
+    const cats = [...new Set(list.map(i => i.categoria))];
+    const val = (i, k) => { const dd = nv.dirty.get(i.id); return dd && k in dd ? dd[k] : (i[k] ?? ''); };
+    const row = i => `<div class="list-row n-row" data-name="${esc(i.nombre.toLowerCase())}" style="flex-wrap:wrap;gap:8px">
+        <div style="flex:1 1 220px"><strong>${esc(i.nombre)}</strong> <span class="pill">${esc(i.unidad_base)}</span>
+          ${i.presentaciones.length ? `<div class="hint">${i.presentaciones.map(p => `${esc(p.nombre)} = ${fmtQ(p.factor)} ${esc(i.unidad_base)}`).join(' · ')}</div>` : ''}</div>
+        <label style="flex:0 0 96px;margin:0">Mínimo<input class="n-in" data-id="${i.id}" data-k="minimo" type="number" min="0" step="any" inputmode="decimal" value="${esc(val(i, 'minimo'))}"></label>
+        <label style="flex:0 0 116px;margin:0">Recomendado<input class="n-in" data-id="${i.id}" data-k="recomendado" type="number" min="0" step="any" inputmode="decimal" value="${esc(val(i, 'recomendado'))}"></label>
+        <label style="flex:0 0 150px;margin:0">Zona<input class="n-in" data-id="${i.id}" data-k="zona" list="nZonas" maxlength="40" value="${esc(val(i, 'zona'))}" placeholder="Refri, Bodega…"></label>
+      </div>`;
+    return `<div class="card">
+        <div class="card-title">Niveles de inventario · ${locName()}</div>
+        <p class="hint">Cantidades en la unidad base de cada insumo. Solo los que tienen <b>recomendado</b> aparecen en el conteo del gerente. Urgente = por debajo del mínimo; se compra hasta el recomendado. Deja recomendado vacío para quitarlo del conteo. ${con} insumo${con === 1 ? '' : 's'} con nivel.</p>
+        <div class="row2"><label>Buscar<input id="nQ" value="${esc(nv.q)}" placeholder="Nombre…"></label>
+          <label class="inv-toggle" style="align-self:end"><input type="checkbox" id="nSolo" ${nv.solo ? 'checked' : ''}> Solo con nivel</label></div>
+        <button class="btn primary" id="nSave" ${nv.dirty.size ? '' : 'disabled'}>Guardar cambios${nv.dirty.size ? ` (${nv.dirty.size})` : ''}</button>
+      </div>
+      <datalist id="nZonas">${d.zonas.map(z => `<option value="${esc(z)}">`).join('')}</datalist>
+      ${cats.map(c => `<div class="card"><div class="card-title">${esc(c)}</div>${list.filter(i => i.categoria === c).map(row).join('')}</div>`).join('') || '<div class="card hint">Nada con este filtro.</div>'}`;
+  }
+
   function proveedoresHtml(ps) {
     return `<div class="card"><div class="card-title">Proveedores</div>
       ${ps.map(p => `<div class="list-row" style="${p.activo ? '' : 'opacity:.55'}"><div><strong>${esc(p.nombre)}</strong>${p.activo ? '' : ' <span class="pill">Inactivo</span>'}
@@ -254,6 +316,39 @@
 
   registerRoute('inventario_bind', (app) => {
     app.querySelectorAll('.i-tab').forEach(b => b.onclick = () => { ui.tab = b.dataset.tab; render(); });
+    // ---- stock
+    const sc = app.querySelector('#sCopy');
+    if (sc) sc.onclick = guard(async () => {
+      const f = await api(`/inventario/faltantes?location=${state.locationId}`);
+      await navigator.clipboard.writeText(f.texto); toast('Lista copiada');
+    });
+    app.querySelectorAll('.s-conteo').forEach(el => el.onclick = guard(async () => {
+      const c = await api(`/inventario/conteos/${el.dataset.id}?location=${state.locationId}`);
+      modal(`<h3>Conteo · ${utcToLocal(c.contado_en)}</h3><p class="hint">${esc(c.quien)}${c.offline ? ' · 📴 hecho sin internet' : ''}</p>
+        ${c.lineas.map(l => `<div class="list-row"><div>${esc(l.nombre)}</div><div class="list-right">${fmtQ(l.cantidad_base)} ${esc(l.unidad_base)}${l.presentacion_nombre ? `<div class="hint">${fmtQ(l.cantidad)} ${esc(l.presentacion_nombre)}</div>` : ''}</div></div>`).join('')}
+        <div class="modal-actions"><button class="btn primary" data-close>Cerrar</button></div>`, (wrap, close) => { wrap.querySelector('[data-close]').onclick = close; });
+    }));
+    const nq = app.querySelector('#nQ');
+    if (nq) {
+      // filter in place: re-rendering would steal the focus while typing
+      nq.oninput = () => {
+        nv.q = nq.value; const q = nv.q.trim().toLowerCase();
+        app.querySelectorAll('.n-row').forEach(r => { r.style.display = !q || r.dataset.name.includes(q) ? '' : 'none'; });
+      };
+      app.querySelector('#nSolo').onchange = e => { nv.solo = e.target.checked; render(); };
+      app.querySelectorAll('.n-in').forEach(inp => inp.oninput = () => {
+        const id = Number(inp.dataset.id), d = nv.dirty.get(id) || {};
+        d[inp.dataset.k] = inp.value; nv.dirty.set(id, d);
+        const b = app.querySelector('#nSave'); b.disabled = false; b.textContent = `Guardar cambios (${nv.dirty.size})`;
+      });
+      app.querySelector('#nSave').onclick = guard(async () => {
+        const rowsEls = new Map();
+        app.querySelectorAll('.n-in').forEach(inp => { const id = Number(inp.dataset.id); (rowsEls.get(id) || rowsEls.set(id, {}).get(id))[inp.dataset.k] = inp.value; });
+        const rows = [...nv.dirty.keys()].map(id => ({ insumo_id: id, ...(rowsEls.get(id) || {}), ...nv.dirty.get(id) }));
+        await api('/inventario/niveles', { method: 'PUT', body: { location_id: state.locationId, rows } });
+        nv.dirty.clear(); toast('Niveles guardados'); render();
+      });
+    }
     const ap = app.querySelector('#fApply');
     if (ap) ap.onclick = () => {
       ui.loc = app.querySelector('#fLoc').value; ui.categoria = app.querySelector('#fCat').value;

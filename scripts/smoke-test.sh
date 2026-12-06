@@ -192,6 +192,8 @@ chk "accounts tests" "PASS" "$(grep -q 'ALL ACCOUNTS TESTS PASSED' /tmp/accounts
 echo "== checador (registro de jornada) =="
 DATA_DIR=/tmp/aldia-timeclock-tests node scripts/timeclock-tests.js >/tmp/timeclock-out.txt 2>&1 || FAIL=1
 chk "timeclock tests" "PASS" "$(grep -q 'ALL TIMECLOCK TESTS PASSED' /tmp/timeclock-out.txt && echo PASS || echo FAIL)"
+DATA_DIR=/tmp/aldia-stock-tests node scripts/stock-tests.js >/tmp/stock-out.txt 2>&1 || FAIL=1
+chk "inventory stock tests" "PASS" "$(grep -q 'ALL STOCK TESTS PASSED' /tmp/stock-out.txt && echo PASS || echo FAIL)"
 
 echo "== order routing regression =="
 node scripts/routing-tests.js >/tmp/routing-out.txt 2>&1 || FAIL=1

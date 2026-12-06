@@ -359,6 +359,11 @@ function mergeInsumos(survivorId, otherIds) {
         }
       }
       moved += db.prepare('UPDATE compra_lineas SET insumo_id = ? WHERE insumo_id = ?').run(survivor.id, o.id).changes;
+      // stock levels follow the survivor (its own level wins); counted lines too
+      db.prepare(`INSERT OR IGNORE INTO insumo_niveles (location_id, insumo_id, minimo, recomendado, zona)
+                  SELECT location_id, ?, minimo, recomendado, zona FROM insumo_niveles WHERE insumo_id = ?`).run(survivor.id, o.id);
+      db.prepare('DELETE FROM insumo_niveles WHERE insumo_id = ?').run(o.id);
+      db.prepare('UPDATE inventario_conteo_lineas SET insumo_id = ? WHERE insumo_id = ?').run(survivor.id, o.id);
       db.prepare('UPDATE insumos SET merged_into = ?, activo = 0, revisado = 1 WHERE id = ?').run(survivor.id, o.id);
       // anything merged into `o` earlier now points straight at the survivor
       db.prepare('UPDATE insumos SET merged_into = ? WHERE merged_into = ?').run(survivor.id, o.id);

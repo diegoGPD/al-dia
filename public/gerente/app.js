@@ -1,6 +1,6 @@
 /* Vista de Gerente — shared tablet. Plain JS, no libraries, one file.
-   The gerente can do three things here and nothing else: scan loyalty cards,
-   log an expense, run the apertura / cierre checklist.
+   The gerente can scan loyalty cards, log an expense, run the apertura /
+   cierre checklist, see the checador, and count inventory (→ what to buy).
 
    Checklist progress is written to the tablet on EVERY tap and sent to the
    server in the background, so a refresh, a dead battery or a wifi drop never
@@ -207,9 +207,15 @@
       <button class="b2" data-act="goExpense"><span class="ico">💵</span>Agregar gasto</button>
       <button class="b3" data-act="goChecklists"><span class="ico">✅</span>Apertura / Cierre</button>
       <button class="b4" data-act="goChecador"><span class="ico">🕘</span>Checador<small>Entradas y salidas del equipo</small></button>
+      <button class="b5" data-act="goInventario"><span class="ico">📦</span>Inventario<small>${esc(invHomeLine())}</small></button>
     </div>
     ${pend ? `<p class="sync pending" style="margin-top:14px">${pend} marcas del checklist guardadas en la tablet, pendientes de enviar. Se envían solas al volver el wifi.</p>` : ''}`;
   };
+  function invHomeLine() {
+    const sh = LS.get(INV_SHEET), p = invPending();
+    if (p) return `${p} conteo${p === 1 ? '' : 's'} sin enviar`;
+    return sh ? `Último conteo: ${haceDias(sh.ultimo)}` : 'Contar y ver qué comprar';
+  }
   ACT.goScan = () => go('scan');
   ACT.goExpense = () => go('expense');
   ACT.goChecklists = () => go('checklists');
@@ -301,6 +307,149 @@
     } catch (e) { toast(e.message, true); }
   };
   ACT.ckKiosk = () => { location.href = '/checador/'; };
+
+  // ===================================================== 5. INVENTARIO =====
+  // Count what's on the shelves → what to buy. The sheet and the draft live on
+  // the tablet (every keystroke), a finished count waits in an outbox until the
+  // server has it, so no wifi never loses a count. No prices here, ever.
+  const INV_SHEET = 'g.inv.sheet', INV_DRAFT = 'g.inv.draft', INV_OUT = 'g.inv.outbox', INV_LIST = 'g.inv.faltantes';
+  const fq = n => String(Math.round(Number(n) * 1000) / 1000);
+  const invPending = () => (LS.get(INV_OUT, []) || []).length;
+  const haceDias = u => !u ? 'nunca' : u.dias === 0 ? 'hoy' : u.dias === 1 ? 'ayer' : `hace ${u.dias} días`;
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+  async function invLoad() {
+    try {
+      const d = await api('GET', '/g/inventario');
+      LS.set(INV_SHEET, { items: d.items, ultimo: d.ultimo });
+      LS.set(INV_LIST, d.faltantes);
+      return true;
+    } catch (e) { if (!e.offline) toast(e.message, true); return false; }
+  }
+
+  let invSyncing = null;
+  function invSync() {
+    if (invSyncing) return invSyncing;
+    invSyncing = (async () => {
+      for (const c of [...(LS.get(INV_OUT, []) || [])]) {
+        const body = { client_uid: c.client_uid, device_ts: c.device_ts, device_now: new Date().toISOString(), lineas: c.lineas };
+        let r;
+        try { r = await api('POST', '/g/inventario/conteos', body, c.token); }
+        catch (e) {
+          if (e.offline) return;
+          if (e.status === 401 && S.session && c.token !== S.session.token) {
+            try { r = await api('POST', '/g/inventario/conteos', body, S.session.token); } catch { return; }
+          } else { toast(`Conteo no enviado: ${e.message}`, true); return; }
+        }
+        LS.set(INV_OUT, (LS.get(INV_OUT, []) || []).filter(x => x.client_uid !== c.client_uid));
+        LS.set(INV_LIST, r.faltantes);
+        const sh = LS.get(INV_SHEET); if (sh) { sh.ultimo = r.faltantes.ultimo; LS.set(INV_SHEET, sh); }
+        if (S.view === 'faltantes' || S.view === 'inventario') render();
+      }
+    })().finally(() => { invSyncing = null; });
+    return invSyncing;
+  }
+  setInterval(() => { if (invPending() && S.online) invSync(); }, 20e3);
+  window.addEventListener('online', () => invSync());
+
+  VIEWS.inventario = () => {
+    const sh = LS.get(INV_SHEET);
+    if (!sh) return backBtn() + `<div class="card"><div class="big-note">${S.online ? 'Cargando…' : 'Sin conexión. Abre Inventario una vez con internet para guardar la lista en la tablet.'}</div></div>`;
+    if (!sh.items.length) return backBtn() + '<div class="card"><div class="big-note">Aún no hay insumos para contar.</div><p class="hint">El dueño elige qué se cuenta en Inventario → Niveles (en la web).</p></div>';
+    const draft = LS.get(INV_DRAFT, {}) || {};
+    const done = sh.items.filter(i => draft[i.id] && draft[i.id].q !== '' && draft[i.id].q !== undefined).length;
+    const zonas = [...new Set(sh.items.map(i => i.zona || 'Sin zona'))];
+    const row = i => {
+      const d = draft[i.id] || {};
+      const opts = [`<option value="">${esc(i.unidad_base)}</option>`].concat(i.presentaciones.map(p =>
+        `<option value="${p.id}" ${String(d.p || '') === String(p.id) ? 'selected' : ''}>${esc(p.nombre)} (${fq(p.factor)} ${esc(i.unidad_base)})</option>`));
+      return `<div class="list-item inv-row" style="gap:10px;flex-wrap:wrap">
+        <div class="grow" style="min-width:180px"><b style="font-size:20px">${esc(i.nombre)}</b>
+          <div class="hint">${i.ultimo !== null ? `Último conteo: ${fq(i.ultimo)} ${esc(i.unidad_base)} · ` : ''}mín ${fq(i.minimo)} · ideal ${fq(i.recomendado)}</div></div>
+        <input class="in inv-q" data-id="${i.id}" type="number" inputmode="decimal" min="0" step="any" placeholder="—" value="${esc(d.q ?? '')}"
+          style="flex:0 0 120px;font-size:26px;text-align:center;font-weight:700">
+        <select class="in inv-p" data-id="${i.id}" style="flex:0 0 190px;font-size:18px" ${i.presentaciones.length ? '' : 'disabled'}>${opts.join('')}</select>
+      </div>`;
+    };
+    const pend = invPending();
+    return `${backBtn()}
+      <div class="card"><div class="title" style="font-size:24px">Conteo de inventario</div>
+        <p class="hint">Escribe lo que hay. Puedes contar en la unidad (kg, litros, piezas) o en cajas/paquetes. Vacío = no lo contaste; si no hay nada escribe 0.
+          Último conteo: <b>${haceDias(sh.ultimo)}</b>${sh.ultimo ? ` por ${esc(sh.ultimo.quien)}` : ''}.</p>
+        ${pend ? `<p class="sync pending">${pend} conteo${pend === 1 ? '' : 's'} guardado${pend === 1 ? '' : 's'} en la tablet, pendiente${pend === 1 ? '' : 's'} de enviar.</p>` : ''}
+        <button class="btn small" data-act="invVer">Ver lista de compras</button></div>
+      ${zonas.map(z => `<div class="card"><div class="title" style="font-size:20px;margin-bottom:6px">${esc(z)}</div>
+        ${sh.items.filter(i => (i.zona || 'Sin zona') === z).map(row).join('')}</div>`).join('')}
+      <div style="position:sticky;bottom:0;padding:12px 0;background:var(--bg, #f6f3ee)">
+        <button class="btn primary full" id="invSave" data-act="invSave" style="min-height:64px;font-size:22px">${S.p.sure ? `Faltan ${sh.items.length - done} sin contar · ¿Guardar así?` : `Guardar conteo (${done} de ${sh.items.length})`}</button>
+      </div>`;
+  };
+  AFTER.inventario = () => {
+    if (!LS.get(INV_SHEET) && S.online && !S.p.loading) {
+      S.p.loading = true; invLoad().then(() => { if (S.view === 'inventario') render(); });
+      return;
+    }
+    const upd = (id, k, v) => {
+      const d = LS.get(INV_DRAFT, {}) || {}; d[id] = { ...(d[id] || {}), [k]: v }; LS.set(INV_DRAFT, d);
+      const sh = LS.get(INV_SHEET), done = sh.items.filter(i => d[i.id] && d[i.id].q !== '' && d[i.id].q !== undefined).length;
+      S.p.sure = false;
+      const b = document.getElementById('invSave'); if (b) b.textContent = `Guardar conteo (${done} de ${sh.items.length})`;
+    };
+    app.querySelectorAll('.inv-q').forEach(el => { el.oninput = () => upd(el.dataset.id, 'q', el.value); });
+    app.querySelectorAll('.inv-p').forEach(el => { el.onchange = () => upd(el.dataset.id, 'p', el.value); });
+  };
+  ACT.goInventario = () => { go('inventario', { loading: true }); if (S.online) invLoad().then(ok => { if (ok && S.view === 'inventario' && !app.querySelector('.inv-q:focus')) render(); }); };
+  ACT.invVer = () => go('faltantes');
+  ACT.invSave = async el => {
+    const sh = LS.get(INV_SHEET), draft = LS.get(INV_DRAFT, {}) || {};
+    const lineas = sh.items.filter(i => draft[i.id] && String(draft[i.id].q ?? '').trim() !== '')
+      .map(i => ({ insumo_id: i.id, cantidad: Number(draft[i.id].q), presentacion_id: draft[i.id].p ? Number(draft[i.id].p) : null }));
+    if (!lineas.length) return toast('Escribe al menos una cantidad.', true);
+    if (lineas.some(l => !(l.cantidad >= 0))) return toast('Hay una cantidad inválida.', true);
+    if (lineas.length < sh.items.length && !S.p.sure) { S.p.sure = true; return render(); }   // two taps, no dialog
+    el.disabled = true;
+    const out = LS.get(INV_OUT, []) || [];
+    out.push({ client_uid: uid(), device_ts: new Date().toISOString(), lineas, token: S.session.token });
+    LS.set(INV_OUT, out); LS.del(INV_DRAFT);
+    await invSync();
+    if (invPending()) toast('Sin conexión: el conteo quedó guardado en la tablet y se envía solo al volver el wifi.');
+    else toast('Conteo guardado');
+    go('faltantes');
+  };
+
+  VIEWS.faltantes = () => {
+    const f = LS.get(INV_LIST);
+    const pend = invPending();
+    if (!f) return backBtn() + `<div class="card"><div class="big-note">${S.online ? 'Cargando…' : 'Sin conexión.'}</div></div>`;
+    const item = i => `<div class="list-item" style="flex-wrap:wrap">
+        <div class="grow"><b style="font-size:20px">${esc(i.nombre)}</b> ${i.urgente ? '<span class="pill bad">Urgente</span>' : ''}
+          <div class="hint">Hay ${fq(i.disponible)} ${esc(i.unidad)}${i.comprado_desde ? ` (ya se compraron ${fq(i.comprado_desde)})` : ''} · mín ${fq(i.minimo)} · ideal ${fq(i.recomendado)}</div>
+          <div class="hint">🏪 ${i.proveedor ? `<b>${esc(i.proveedor.nombre)}</b>${i.proveedor.mas_barato ? ` · también: ${esc(i.proveedor.mas_barato.nombre)} (más barato)` : ''}` : 'Sin proveedor conocido'}</div></div>
+        <div style="text-align:right"><div style="font-size:24px;font-weight:800">${fq(i.falta)} ${esc(i.unidad)}</div>
+          ${i.sugerido ? `<div class="hint">≈ ${i.sugerido.cantidad} ${esc(i.sugerido.presentacion)}</div>` : ''}</div></div>`;
+    return `${backBtn()}
+      <div class="card"><div class="title" style="font-size:24px">Lista de compras</div>
+        <p class="hint">Según el conteo de <b>${haceDias(f.ultimo)}</b>${f.ultimo ? ` (${esc(f.ultimo.quien)})` : ''}, menos lo que ya se compró después. Urgentes primero.</p>
+        ${pend ? `<p class="sync pending">Hay ${pend} conteo${pend === 1 ? '' : 's'} sin enviar; la lista se actualiza al volver el wifi.</p>` : ''}
+        <div class="row" style="margin-top:8px">
+          ${f.items.length ? '<button class="btn primary" data-act="invCopy">📋 Copiar lista</button>' : ''}
+          <button class="btn" data-act="goInventario">✏️ Nuevo conteo</button></div></div>
+      <div class="card">${f.items.length ? f.items.map(item).join('') : '<div class="big-note">Nada por comprar 👍</div>'}</div>
+      ${f.sin_contar.length ? `<div class="card"><b>Nunca contados (${f.sin_contar.length})</b><p class="hint">${f.sin_contar.map(s => esc(s.nombre)).join(', ')}</p></div>` : ''}`;
+  };
+  AFTER.faltantes = () => {
+    if (S.online && !S.p.loaded) { S.p.loaded = true; invLoad().then(ok => { if (ok && S.view === 'faltantes') render(); }); }
+  };
+  ACT.invCopy = async () => {
+    const f = LS.get(INV_LIST);
+    try { await navigator.clipboard.writeText(f.texto); toast('Lista copiada. Pégala en WhatsApp.'); }
+    catch {
+      // Older tablets: select the text so it can be copied by hand
+      const ta = document.createElement('textarea'); ta.value = f.texto; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast('Lista copiada.'); } catch { toast('No se pudo copiar.', true); }
+      ta.remove();
+    }
+  };
 
   // =========================================================== 1. SCAN =====
   let stream = null, scanning = false, lastHit = { code: '', at: 0 }, detector = null, autoBack = null;

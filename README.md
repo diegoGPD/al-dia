@@ -157,6 +157,13 @@ The quick-expense link (`/go/<token>`, per manager account, *Settings → Quick 
 
 Tests: `node scripts/inventario-tests.js`.
 
+### Conteo de inventario → lista de compras
+- **Niveles** (web, Inventario → Niveles): per sucursal and insumo, a mínimo, a recomendado and a zona, in the insumo's base unit. Only insumos with a recomendado show up in the count.
+- **Conteo** (tablet, tile *Inventario*): grouped by zona; the gerente types each amount in the base unit or in a presentación (3 Costales → 30 kg). Blank = not counted, 0 = none left. The draft is saved on the tablet on every keystroke and the finished count waits in an outbox until the server has it (`client_uid`, never duplicated; offline counts keep their real time). Counts are never overwritten.
+- **Por comprar**: stock = latest count of each insumo + compras of it logged after that count. Urgent below the mínimo; buy up to the recomendado, rounded to the presentación it's usually bought in.
+- **Proveedor sugerido**: most-used supplier of the last 90 days (tie → most recent), this sucursal first, then the other, then older history; another one ≥10 % cheaper gets its own line. With no history: "sin proveedor conocido". Computed from compras on every request, never stored. Gerentes see names only, no prices; the owner sees last prices and an estimate.
+- Tables: `insumo_niveles`, `inventario_conteos`, `inventario_conteo_lineas`. Nothing here writes costs or touches `calc.summary()`. Tests: `scripts/stock-tests.js`.
+
 ## Which location an order belongs to
 Every PideDirecto order is filed by the **restaurant ID inside the order itself**, matched against the location's Restaurant ID in *Settings → POS webhook → PideDirecto*. Nothing else is ever used — not the webhook URL, not the location you happen to be viewing, not the order's name. PideDirecto allows a single webhook URL for all restaurants, so the URL says nothing about who sent the order.
 

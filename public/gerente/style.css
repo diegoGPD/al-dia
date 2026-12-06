@@ -41,12 +41,12 @@ main { padding: 14px; max-width: 980px; margin: 0 auto; padding-bottom: 40px; }
 /* home */
 .home { display: grid; gap: 14px; grid-template-columns: 1fr; }
 @media (orientation: landscape) and (min-width: 700px) { .home { grid-template-columns: repeat(2, 1fr); } }
-@media (orientation: landscape) and (min-width: 1000px) { .home { grid-template-columns: repeat(4, 1fr); } }
+@media (orientation: landscape) and (min-width: 1000px) { .home { grid-template-columns: repeat(3, 1fr); } }
 .home button { min-height: 150px; border-radius: 20px; border: 0; color: #fff; font-size: 26px; font-weight: 800;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 14px; }
 .home button .ico { font-size: 46px; line-height: 1; }
 .home .b1 { background: var(--orange); } .home .b2 { background: var(--green); } .home .b3 { background: var(--deep); }
-.home .b4 { background: #2a6f97; }
+.home .b4 { background: #2a6f97; } .home .b5 { background: #7a4f2a; }
 .home button small { font-size: 15px; font-weight: 600; opacity: .9; }
 
 .card { background: var(--card); border-radius: 16px; padding: 16px; margin-bottom: 14px; border: 1px solid var(--line); }

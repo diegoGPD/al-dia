@@ -317,6 +317,27 @@ function staffRoutes(r) {
     res.json({ ok: true });
   }));
 
+  // ---- stock levels, counts, what to buy -----------------------------------
+  const stock = require('../inventario/stock');
+  const oneLoc = req => {
+    const loc = Number(req.query.location || (req.body && req.body.location_id));
+    if (!own(req, loc)) throw inv.fail('Sucursal inválida', 403);
+    return loc;
+  };
+  const locName = id => (db.prepare('SELECT name FROM locations WHERE id = ?').get(id) || {}).name || '';
+  r.get(`${I}/niveles`, requireOwner, h((req, res) => {
+    const loc = oneLoc(req);
+    const zonas = db.prepare('SELECT DISTINCT zona FROM insumo_niveles WHERE zona IS NOT NULL ORDER BY zona').all().map(z => z.zona);
+    res.json({ insumos: stock.niveles(loc), zonas });
+  }));
+  r.put(`${I}/niveles`, requireOwner, h((req, res) => res.json({ insumos: stock.saveNiveles(oneLoc(req), req.body.rows) })));
+  r.get(`${I}/faltantes`, requireOwner, h((req, res) => {
+    const loc = oneLoc(req);
+    const f = stock.faltantes(loc, { prices: true });
+    res.json({ ...f, texto: stock.textoLista(locName(loc), f), historial: stock.historial(loc, 20) });
+  }));
+  r.get(`${I}/conteos/:id`, requireOwner, h((req, res) => res.json(stock.conteoDetalle(oneLoc(req), req.params.id))));
+
   // ---- cost charts --------------------------------------------------------
   r.get('/costs/composition', requireOwner, h((req, res) => {
     const loc = Number(req.query.location);

@@ -297,6 +297,21 @@ function publicRoutes(r) {
       return res.status(404).json({ error: 'Checklist no encontrado' });
     res.json(cl.runFull(run.id));
   });
+
+  // ---- 5. inventario: count + what to buy (no prices for gerentes) --------
+  const stock = require('../inventario/stock');
+  const stockErr = (res, e) => e.expose ? res.status(e.status || 400).json({ error: e.message }) : (() => { throw e; })();
+  const faltantesG = loc => {
+    const f = stock.faltantes(loc.location_id, { prices: false });
+    return { ...f, texto: stock.textoLista(loc.location_name, f) };
+  };
+  r.get('/g/inventario', g, (req, res) => res.json({ ...stock.hoja(req.tablet.location_id), faltantes: faltantesG(req.tablet) }));
+  r.post('/g/inventario/conteos', g, (req, res) => {
+    try {
+      const out = stock.saveConteo(req.tablet.location_id, { gerenteId: req.gerente.id }, req.body);
+      res.json({ ok: true, ...out, faltantes: faltantesG(req.tablet) });
+    } catch (e) { stockErr(res, e); }
+  });
 }
 
 // ============================================================ owner routes ==

@@ -1021,4 +1021,43 @@ db.exec(`CREATE TABLE IF NOT EXISTS time_clock_events (
 CREATE INDEX IF NOT EXISTS idx_tce_emp ON time_clock_events(employee_id, event_ts);
 CREATE INDEX IF NOT EXISTS idx_tce_loc ON time_clock_events(location_id, event_ts);`);
 
+// ---- Inventario: stock levels and counts (new tables only) ----
+// Levels are per sucursal; a count is never overwritten — each one is a new
+// row, and what to buy is computed on read from the latest count plus the
+// compras logged after it (nothing about suppliers or prices is stored here).
+db.exec(`
+CREATE TABLE IF NOT EXISTS insumo_niveles (
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  insumo_id INTEGER NOT NULL REFERENCES insumos(id),
+  minimo REAL NOT NULL DEFAULT 0 CHECK (minimo >= 0),
+  recomendado REAL NOT NULL CHECK (recomendado > 0),
+  zona TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (location_id, insumo_id)
+);
+CREATE TABLE IF NOT EXISTS inventario_conteos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  client_uid TEXT UNIQUE,
+  gerente_id INTEGER REFERENCES gerentes(id),
+  usuario_id INTEGER REFERENCES users(id),
+  contado_en TEXT NOT NULL,
+  server_ts TEXT NOT NULL DEFAULT (datetime('now')),
+  device_ts TEXT,
+  offline INTEGER NOT NULL DEFAULT 0,
+  notas TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_conteos_loc ON inventario_conteos(location_id, contado_en);
+CREATE TABLE IF NOT EXISTS inventario_conteo_lineas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conteo_id INTEGER NOT NULL REFERENCES inventario_conteos(id) ON DELETE CASCADE,
+  insumo_id INTEGER NOT NULL REFERENCES insumos(id),
+  cantidad_base REAL NOT NULL CHECK (cantidad_base >= 0),
+  cantidad REAL NOT NULL,
+  presentacion_nombre TEXT,
+  factor REAL NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_conteo_lineas ON inventario_conteo_lineas(conteo_id);
+CREATE INDEX IF NOT EXISTS idx_conteo_lineas_insumo ON inventario_conteo_lineas(insumo_id);`);
+
 module.exports = { db, DATA_DIR, createLocation };
