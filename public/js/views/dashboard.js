@@ -91,6 +91,8 @@
       </div>` : '';
 
     return `
+      <div style="display:flex;justify-content:flex-end;margin-bottom:6px">
+        <button class="btn tiny" id="refreshToday">↻ Actualizar a hoy</button></div>
       ${periodBar(d)}
       ${c.laborDoubleCount ? `
         <div class="status-banner bad">
@@ -171,6 +173,22 @@
   });
   registerRoute('dashboard_bind', (app) => {
     bindPeriodBar(app);
+    // Back to today (custom ranges go back to the day view) with fresh numbers.
+    // For the owner it first pulls today's PideDirecto orders, in case a
+    // webhook was missed; if that isn't set up it just reloads.
+    const refresh = app.querySelector('#refreshToday');
+    if (refresh) refresh.onclick = async () => {
+      refresh.disabled = true; refresh.textContent = 'Actualizando…';
+      if (state.granularity === 'custom') { state.granularity = 'day'; localStorage.setItem('aldia_gran', 'day'); }
+      state.anchor = today();
+      if (isOwner()) {
+        try {
+          const r = await api('/webhooks/pd-reconcile', { method: 'POST', body: { location_id: state.locationId, days: 1 } });
+          toast(r && !r.skipped ? `Actualizado · ${r.orders || 0} órdenes del POS revisadas` : 'Actualizado');
+        } catch { toast('Actualizado (no se pudo consultar el POS ahora)'); }
+      } else toast('Actualizado');
+      render();
+    };
     // Days with no apertura / cierre logged (defined in views/gerentes.js).
     if (App.ui.checklistAlert) App.ui.checklistAlert(app);
     const card = app.querySelector('#moneyOutCard');
