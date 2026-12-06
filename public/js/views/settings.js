@@ -221,9 +221,10 @@
       <div class="card">
         <div class="card-title">Your categories</div>
         ${group('Sales channels (money in)', 'revenue', cats.revenue, c =>
-          c.commission_percent
+          (c.commission_percent
             ? `${c.commission_percent}% commission · ${c.commission_invoiced ? 'invoiced' : 'not invoiced'}`
-            : 'No commission')}
+            : 'No commission') + ` · lands in ${c.default_account_id && cats.accounts.find(a => a.id === c.default_account_id)
+              ? '<strong>' + esc(cats.accounts.find(a => a.id === c.default_account_id).name) + '</strong>' : 'no default (unassigned)'}`)}
         ${group('Day-to-day costs', 'variable', cats.variable, c =>
           `${c.entry_mode === 'percent' ? `Suggested as ${c.default_percent || 0}% of sales` : 'Entered as an amount'}
            · ${c.default_invoiced ? 'usually invoiced' : 'usually not invoiced'}
@@ -233,7 +234,12 @@
         ${group('Money accounts', 'accounts', cats.accounts, c =>
           c.type === 'credit' ? `💳 Credit card${c.issuer ? ' · ' + esc(c.issuer) : ''} · limit ${money(c.credit_limit || 0)} · cut day ${c.cut_day} · pay by day ${c.due_day}${c.card_group ? ' · shared' : ''}`
           : c.type === 'cashback' ? `🎁 Cashback${c.issuer ? ' · ' + esc(c.issuer) : ''}${c.cashback_rate ? ` · ${c.cashback_rate}%` : ''}${c.card_group ? ' · shared' : ''}`
+          : c.type === 'payable' ? `🧾 Por pagar${c.issuer ? ' · ' + esc(c.issuer) : ''}${cats.labor_account_id === c.id ? ' · schedule payroll accrues here' : ''}${c.card_group ? ' · shared' : ''}`
           : `Opening balance: ${money(c.opening_balance || 0)}`)}
+        ${cats.accounts.some(a => a.type === 'payable') ? `<label style="margin-top:10px">Team schedule payroll accrues in
+          <select id="laborAcc"><option value="">Not tracked in an account</option>
+            ${cats.accounts.filter(a => a.type === 'payable').map(a => `<option value="${a.id}" ${cats.labor_account_id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+          <div class="hint">The schedule's labor cost is owed as each shift happens; tap "Pagar" on that account (Accounts page) when you pay it. Profit doesn't change when you pay.</div>` : ''}
         <div class="hint">Categories with history are archived instead of deleted, so old numbers stay right.</div>
         <div style="margin-top:12px">
           <button class="btn tiny" id="classifyOneoffs">🏷 Classify old one-off costs by their title</button>
@@ -317,6 +323,13 @@
 
     // categories
     app.querySelectorAll('.add-cat').forEach(b => b.onclick = () => addCategory(b.dataset.group));
+    const laborAcc = app.querySelector('#laborAcc');
+    if (laborAcc) laborAcc.onchange = async () => {
+      try {
+        await api(`/accounts/labor?${qLoc()}`, { method: 'PUT', body: { location_id: state.locationId, account_id: Number(laborAcc.value) || null } });
+        toast(laborAcc.value ? 'Schedule payroll now accrues there' : 'Schedule payroll not tracked in an account'); render();
+      } catch (err) { toast(err.message, true); }
+    };
     app.querySelectorAll('.edit-cat').forEach(b => b.onclick = () => {
       const row = b.closest('.list-row');
       editCategory(row.dataset.group, Number(row.dataset.id), row.querySelector('.cat-label').textContent);
@@ -652,7 +665,8 @@
         <label>Type<select name="type">
           <option value="debit" ${type === 'debit' ? 'selected' : ''}>Cash / bank (debit)</option>
           <option value="credit" ${type === 'credit' ? 'selected' : ''}>Credit card</option>
-          <option value="cashback" ${type === 'cashback' ? 'selected' : ''}>Cashback (monedero)</option></select></label>
+          <option value="cashback" ${type === 'cashback' ? 'selected' : ''}>Cashback (monedero)</option>
+          <option value="payable" ${type === 'payable' ? 'selected' : ''}>Por pagar (salaries, suppliers…)</option></select></label>
         <div class="t-debit">
           <label>Opening balance <span class="hint">(what's in it right now)</span>
             <input type="number" step="any" name="opening_debit" value="${type === 'debit' ? a.opening_balance ?? 0 : 0}"></label></div>
@@ -669,6 +683,10 @@
           <label>Usual cashback % <span class="hint">(optional — pre-fills "earn")</span>
             <input type="number" step="any" min="0" max="100" name="cashback_rate" value="${a.cashback_rate ?? ''}"></label>
           <label>Current balance<input type="number" step="any" min="0" name="opening_cashback" value="${type === 'cashback' ? a.opening_balance ?? 0 : 0}"></label></div>
+        <div class="t-payable">
+          <label>Owed to <span class="hint">(optional)</span><input name="issuer_payable" value="${esc(type === 'payable' ? a.issuer || '' : '')}" placeholder="Equipo, proveedor…"></label>
+          <label>Owed right now<input type="number" step="any" min="0" name="opening_payable" value="${type === 'payable' ? Math.abs(a.opening_balance || 0) : 0}"></label>
+          <div class="hint">Tag costs to this account (e.g. the recurring "Salaries") and they add to what's owed; pay it with "Pagar" on the Accounts page.</div></div>
         ${!id && others.length ? `<div class="t-share">
           <div class="hint" style="margin-top:6px">Also used in:</div>
           ${others.map(l => `<label class="inv-toggle"><input type="checkbox" name="share" value="${l.id}">${esc(l.name)}</label>`).join('')}
@@ -681,7 +699,7 @@
       </form>`, (wrap, close) => {
       wrap.querySelector('[data-close]').onclick = close;
       const sel = wrap.querySelector('[name=type]');
-      const show = () => ['debit', 'credit', 'cashback'].forEach(t =>
+      const show = () => ['debit', 'credit', 'cashback', 'payable'].forEach(t =>
         wrap.querySelector('.t-' + t).classList.toggle('hidden', sel.value !== t));
       const share = wrap.querySelector('.t-share');
       const showAll = () => { show(); if (share) share.classList.toggle('hidden', sel.value === 'debit'); };
@@ -694,6 +712,7 @@
         if (t === 'credit') Object.assign(body, { issuer: f.get('issuer_credit'), credit_limit: f.get('credit_limit'),
           cut_day: f.get('cut_day'), due_day: f.get('due_day') });
         if (t === 'cashback') Object.assign(body, { issuer: f.get('issuer_cashback'), cashback_rate: f.get('cashback_rate') });
+        if (t === 'payable') Object.assign(body, { issuer: f.get('issuer_payable') });
         if (!id && t !== 'debit') body.share_location_ids = f.getAll('share').map(Number);
         try {
           await api(id ? `/categories/accounts/${id}?${qLoc()}` : `/categories/accounts?${qLoc()}`, { method: id ? 'PUT' : 'POST', body });
@@ -773,7 +792,11 @@
         <label>Commission on this channel <span class="hint">(% taken off each sale — 0 for none)</span>
           <input type="number" step="any" min="0" max="100" name="commission_percent" value="${cat.commission_percent ?? 0}"></label>
         <label class="inv-toggle big"><input type="checkbox" name="commission_invoiced" ${cat.commission_invoiced ? 'checked' : ''}>Commission is invoiced (facturada)</label>
-        <p class="hint">Changing the % only affects sales you log from now on — past days keep the commission they were saved with.</p>`;
+        <p class="hint">Changing the % only affects sales you log from now on — past days keep the commission they were saved with.</p>
+        <label>Money lands in <span class="hint">(by default)</span>
+          <select name="default_account_id"><option value="">No default (stays unassigned)</option>
+            ${cats.accounts.filter(a => !a.type || a.type === 'debit').map(a => `<option value="${a.id}" ${cat.default_account_id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+        <p class="hint">Used for PideDirecto orders and for days you log without splitting by account. From now on only — past days keep their split.</p>`;
     } else if (group === 'accounts') {
       const cats = await api(`/categories?${qLoc()}`);
       const cat = cats.accounts.find(c => c.id === id) || {};
@@ -799,6 +822,7 @@
         if (group === 'revenue') {
           body.commission_percent = f.get('commission_percent') || 0;
           body.commission_invoiced = f.get('commission_invoiced') === 'on';
+          body.default_account_id = Number(f.get('default_account_id')) || null;
         } else if (group === 'accounts') {
           body.opening_balance = f.get('opening_balance') || 0;
         }

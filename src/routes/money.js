@@ -1,6 +1,6 @@
 // Money accounts: the per-account view, transfers, and PIN-protected corrections.
 const { db } = require('../db');
-const { checkLocation } = require('../auth');
+const { checkLocation, requireOwner } = require('../auth');
 const { num } = require('../lib/parse');
 const { badDate, todayStr, periodBounds, effectiveEnd } = require('../lib/dates');
 const calc = require('../calc');
@@ -24,6 +24,7 @@ module.exports = (r) => {
     const end = effectiveEnd(bounds);
     const view = calc.accountsView(req.locationId, bounds.start, end);
     view.granularity = granularity; view.anchor = anchor;
+    view.labor_account_id = (db.prepare('SELECT labor_account_id FROM locations WHERE id = ?').get(req.locationId) || {}).labor_account_id || null;
     view.start = bounds.start; view.end = end; view.periodEnd = bounds.end;
     view.transfers = db.prepare(
       `SELECT t.*, fa.name from_name, ta.name to_name FROM transfers t
@@ -37,7 +38,8 @@ module.exports = (r) => {
       .all(req.locationId).filter(a => cards.typeOf(a) !== 'debit').map(a => ({
         id: a.id, name: a.name, type: cards.typeOf(a), issuer: a.issuer,
         cut_day: a.cut_day, due_day: a.due_day,
-        ...(cards.typeOf(a) === 'credit' ? { credit: cards.creditStatus(a) } : { cashback: cards.cashbackStatus(a) })
+        ...(cards.typeOf(a) === 'credit' ? { credit: cards.creditStatus(a) }
+          : cards.typeOf(a) === 'payable' ? { payable: cards.payableStatus(a) } : { cashback: cards.cashbackStatus(a) })
       }));
     view.cashbackMoves = db.prepare(
       `SELECT ct.*, a.name account_name,
@@ -48,6 +50,18 @@ module.exports = (r) => {
         WHERE ct.location_id = ? AND ct.date BETWEEN ? AND ? ORDER BY ct.date DESC, ct.id DESC`)
       .all(req.locationId, bounds.start, end);
     res.json(view);
+  });
+
+  // Where the team schedule's payroll accrues: a "por pagar" account of this
+  // sucursal, or null (payroll not tracked in any account, as before).
+  r.put('/accounts/labor', requireOwner, checkLocation, (req, res) => {
+    const id = req.body.account_id ? Number(req.body.account_id) : null;
+    if (id) {
+      const a = db.prepare('SELECT * FROM accounts WHERE id = ? AND location_id = ? AND active = 1').get(id, req.locationId);
+      if (!a || cards.typeOf(a) !== 'payable') return res.status(400).json({ error: 'Elige una cuenta "por pagar" de esta sucursal.' });
+    }
+    db.prepare('UPDATE locations SET labor_account_id = ? WHERE id = ?').run(id, req.locationId);
+    res.json({ ok: true, labor_account_id: id });
   });
 
   // Every account for a payment selector, grouped by type, with the first-pass

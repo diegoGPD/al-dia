@@ -60,6 +60,7 @@
         </details>
         <details id="accSplit" ${hasAccSplit ? 'open' : ''}>
           <summary>Where did the money land? (optional)</summary>
+          <div class="hint">Leave it empty and each channel's sales land in its default account (Settings → Sales channels).</div>
           <div class="cat-rows">
             ${cats.accounts.filter(a => !a.type || a.type === 'debit').map(a => `
               <label class="cat-row">${esc(a.name)}
@@ -368,7 +369,7 @@
         </div>
         <div class="row2">
           <label>Paid from <span class="hint">(optional)</span>
-            <select name="account_id">${accountOptions(accOpts, null, { types: ['debit', 'credit'] })}</select></label>
+            <select name="account_id">${accountOptions(accOpts, null, { types: ['debit', 'credit', 'payable'] })}</select></label>
           <label>Starts counting from
             <input type="date" name="start_date" value="${today()}" required></label>
         </div>
@@ -510,7 +511,7 @@
           </div>
           <div class="row2">
             <label>Paid from
-              <select name="account_id">${accountOptions(accOpts, it.account_id, { types: ['debit', 'credit'] })}</select></label>
+              <select name="account_id">${accountOptions(accOpts, it.account_id, { types: ['debit', 'credit', 'payable'] })}</select></label>
             <label>Starts counting from<input type="date" name="start_date" value="${it.start_date}" required></label>
           </div>
           <label class="inv-toggle big"><input type="checkbox" name="ongoing" id="recEditOngoing" ${it.end_date ? '' : 'checked'}>Ongoing (no end date)</label>

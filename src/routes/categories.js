@@ -13,6 +13,16 @@ const CAT_TABLES = {
   accounts: 'accounts'
 };
 
+// A sales channel's default account must be a cash/bank (debit) account of
+// the same sucursal. '' / null clears it.
+function defaultAccount(body, locationId, current = null) {
+  if (body.default_account_id === undefined) return { value: current };
+  if (!body.default_account_id) return { value: null };
+  const a = db.prepare('SELECT id, type FROM accounts WHERE id = ? AND location_id = ? AND active = 1').get(Number(body.default_account_id), locationId);
+  if (!a || cards.typeOf(a) !== 'debit') return { error: 'Las ventas solo pueden caer en una cuenta de efectivo o banco de esta sucursal.' };
+  return { value: a.id };
+}
+
 module.exports = (r) => {
   r.get('/categories', checkLocation, (req, res) => {
     const out = {};
@@ -21,6 +31,7 @@ module.exports = (r) => {
         `SELECT * FROM ${table} WHERE location_id = ? AND active = 1 ORDER BY position, id`)
         .all(req.locationId);
     }
+    out.labor_account_id = (db.prepare('SELECT labor_account_id FROM locations WHERE id = ?').get(req.locationId) || {}).labor_account_id || null;
     res.json(out);
   });
 
@@ -58,7 +69,7 @@ module.exports = (r) => {
         `INSERT INTO accounts (location_id, name, opening_balance, position, type, issuer, credit_limit, cut_day, due_day, cashback_rate, card_group)
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
       // A card's "saldo usado" is debt: stored as a negative opening balance.
-      const opening = f.type === 'credit' ? -Math.abs(num(req.body.opening_balance)) : num(req.body.opening_balance);
+      const opening = ['credit', 'payable'].includes(f.type) ? -Math.abs(num(req.body.opening_balance)) : num(req.body.opening_balance);
       db.exec('BEGIN');
       try {
         result = ins.run(req.locationId, name, opening, pos, f.type, f.issuer, f.credit_limit, f.cut_day, f.due_day, f.cashback_rate, group);
@@ -69,10 +80,12 @@ module.exports = (r) => {
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
     } else {
+      const d = defaultAccount(req.body, req.locationId);
+      if (d.error) return res.status(400).json({ error: d.error });
       result = db.prepare(
-        `INSERT INTO revenue_categories (location_id, name, commission_percent, commission_invoiced, position) VALUES (?,?,?,?,?)`)
+        `INSERT INTO revenue_categories (location_id, name, commission_percent, commission_invoiced, position, default_account_id) VALUES (?,?,?,?,?,?)`)
         .run(req.locationId, name, num(req.body.commission_percent),
-          req.body.commission_invoiced !== undefined ? bool01(req.body.commission_invoiced) : 1, pos);
+          req.body.commission_invoiced !== undefined ? bool01(req.body.commission_invoiced) : 1, pos, d.value);
     }
     res.json({ id: Number(result.lastInsertRowid) });
   });
@@ -112,7 +125,7 @@ module.exports = (r) => {
           db.prepare('SELECT COUNT(*) c FROM cashback_transactions WHERE account_id = ?').get(id).c)
         return res.status(409).json({ error: 'Este monedero ya tiene movimientos de cashback; no se puede cambiar de tipo.' });
       const opening = req.body.opening_balance !== undefined
-        ? (f.type === 'credit' ? -Math.abs(num(req.body.opening_balance)) : num(req.body.opening_balance))
+        ? (['credit', 'payable'].includes(f.type) ? -Math.abs(num(req.body.opening_balance)) : num(req.body.opening_balance))
         : cat.opening_balance;
       db.exec('BEGIN');
       try {
@@ -124,11 +137,13 @@ module.exports = (r) => {
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
     } else {
-      db.prepare(`UPDATE revenue_categories SET name=?, commission_percent=?, commission_invoiced=? WHERE id=?`)
+      const d = defaultAccount(req.body, req.locationId, cat.default_account_id);
+      if (d.error) return res.status(400).json({ error: d.error });
+      db.prepare(`UPDATE revenue_categories SET name=?, commission_percent=?, commission_invoiced=?, default_account_id=? WHERE id=?`)
         .run(name,
           req.body.commission_percent !== undefined ? num(req.body.commission_percent) : cat.commission_percent,
           req.body.commission_invoiced !== undefined ? bool01(req.body.commission_invoiced) : cat.commission_invoiced,
-          id);
+          d.value, id);
     }
     res.json({ ok: true });
   });
@@ -151,6 +166,8 @@ module.exports = (r) => {
         (SELECT COUNT(*) FROM cashback_transactions WHERE account_id = ?1) c`
     };
     const used = db.prepare(refs[req.params.group]).get(id).c > 0;
+    // An account that schedule payroll accrues into stops being that target.
+    if (req.params.group === 'accounts') db.prepare('UPDATE locations SET labor_account_id = NULL WHERE labor_account_id = ?').run(id);
     if (used) db.prepare(`UPDATE ${table} SET active = 0 WHERE id = ? AND location_id = ?`).run(id, req.locationId);
     else db.prepare(`DELETE FROM ${table} WHERE id = ? AND location_id = ?`).run(id, req.locationId);
     res.json({ ok: true, archived: used });

@@ -145,7 +145,7 @@ App.ui = (() => {
   const accountsFor = (amount = 0, store = '') =>
     api(`/accounts/options?${qLoc()}&amount=${Number(amount) || 0}&store=${encodeURIComponent(store || '')}`);
   const badgeText = a => (a.badges || []).map(b => b.text).join(' · ');
-  function accountOptions(opts, selected, { types = ['debit', 'credit', 'cashback'], blank = '—' } = {}) {
+  function accountOptions(opts, selected, { types = ['debit', 'credit', 'payable', 'cashback'], blank = '—' } = {}) {
     const sel = Number(selected) || null;
     return (blank !== null ? `<option value="">${esc(blank)}</option>` : '') + opts.groups.filter(g => types.includes(g.type)).map(g =>
       `<optgroup label="${esc(g.label)}">${g.accounts.map(a =>

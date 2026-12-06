@@ -38,6 +38,21 @@ function upsertDayRevenue(locationId, date, { total, items = [], accounts = [], 
     ins.run(entryId, Number(i.category_id), num(i.amount), commission, cat ? cat.commission_invoiced : 0);
   }
 
+  // No split given: each channel's sales land in its default account (set per
+  // channel in Settings). Channels without one stay unassigned. A split typed
+  // by hand always wins.
+  if (!accounts.length && breakdown.length) {
+    const defaults = Object.fromEntries(db.prepare(
+      `SELECT c.id, c.default_account_id a FROM revenue_categories c JOIN accounts acc ON acc.id = c.default_account_id
+        WHERE c.location_id = ? AND acc.active = 1 AND acc.location_id = c.location_id`).all(locationId).map(r => [r.id, r.a]));
+    const byAcc = {};
+    for (const i of breakdown) {
+      const a = defaults[Number(i.category_id)];
+      if (a) byAcc[a] = (byAcc[a] || 0) + num(i.amount);
+    }
+    accounts = Object.entries(byAcc).map(([account_id, amount]) => ({ account_id: Number(account_id), amount }));
+  }
+
   if (accounts.length) {
     const valid = new Set(db.prepare('SELECT id FROM accounts WHERE location_id = ?')
       .all(locationId).map(a => a.id));

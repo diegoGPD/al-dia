@@ -303,6 +303,14 @@ for (const [col, ddl] of [
 ]) {
   if (!hasColumn('accounts', col)) db.exec(`ALTER TABLE accounts ADD COLUMN ${col} ${ddl}`);
 }
+// Where each sales channel's money lands by default (manual log + PideDirecto),
+// and the "por pagar" account the team schedule's payroll accrues in.
+// Nullable: NULL keeps the old behaviour.
+if (!hasColumn('revenue_categories', 'default_account_id'))
+  db.exec('ALTER TABLE revenue_categories ADD COLUMN default_account_id INTEGER REFERENCES accounts(id)');
+if (!hasColumn('locations', 'labor_account_id'))
+  db.exec('ALTER TABLE locations ADD COLUMN labor_account_id INTEGER REFERENCES accounts(id)');
+
 // Cashback earned into, or redeemed from, a cashback account — optionally
 // tied to the purchase it came with. Costs stay at full price in their own
 // tables (one ledger); this only moves account balances.

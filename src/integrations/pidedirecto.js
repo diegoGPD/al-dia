@@ -149,7 +149,7 @@ function findCategory(cats, needles) {
 
 function buildMapping(locationId) {
   const cats = db.prepare(
-    'SELECT id, name FROM revenue_categories WHERE location_id = ? AND active = 1').all(locationId);
+    'SELECT id, name, default_account_id FROM revenue_categories WHERE location_id = ? AND active = 1').all(locationId);
   const accounts = db.prepare(
     'SELECT id, name FROM accounts WHERE location_id = ? AND active = 1').all(locationId);
 
@@ -177,7 +177,10 @@ function buildMapping(locationId) {
   };
 
   const DELIVERY = ['UBER_EATS', 'DIDI_FOOD', 'RAPPI', 'PEDIDOS_YA'];
-  const accountFor = (channel, payment) => {
+  const accountFor = (channel, payment, catId) => {
+    // The channel's default account (Settings → Sales channels) wins.
+    const cat = catId ? cats.find(c => c.id === catId) : null;
+    if (cat && cat.default_account_id && accounts.some(a => a.id === cat.default_account_id)) return cat.default_account_id;
     if (DELIVERY.includes(channel)) {
       const a = accounts.find(x => /delivery|apps/i.test(x.name));
       return a ? a.id : null;
@@ -241,7 +244,7 @@ function rebuildDay(locationId, date) {
     const catId = categoryFor(o.channel, o.payment_method);
     if (catId) items[catId] = (items[catId] || 0) + o.amount;
     else unmapped[o.channel || '?'] = (unmapped[o.channel || '?'] || 0) + o.amount;
-    const accId = accountFor(o.channel, o.payment_method);
+    const accId = accountFor(o.channel, o.payment_method, catId);
     if (accId) accounts[accId] = (accounts[accId] || 0) + o.amount;
   }
   const unmappedTotal = Object.values(unmapped).reduce((s, v) => s + v, 0);

@@ -453,7 +453,15 @@ function accountMovement(locationId, start, end) {
     cbOut[c.account_id] = (cbOut[c.account_id] || 0) + c.amount;
     if (c.payer) oneOut[c.payer] = (oneOut[c.payer] || 0) - c.amount;
   }
-  return { revIn, varOut, oneOut, recOut, trIn, trOut, adj, cbIn, cbOut };
+  // Team-schedule payroll, when this sucursal accrues it into a "por pagar"
+  // account (Settings): owed as it happens, paid off with a transfer.
+  const labOut = {};
+  const loc = db.prepare('SELECT labor_account_id FROM locations WHERE id = ?').get(locationId);
+  if (loc && loc.labor_account_id) {
+    const amt = laborForRange(locationId, start, end);
+    if (amt > 0) labOut[loc.labor_account_id] = amt;
+  }
+  return { revIn, varOut, oneOut, recOut, trIn, trOut, adj, cbIn, cbOut, labOut };
 }
 
 function accountsView(locationId, start, end) {
@@ -465,9 +473,9 @@ function accountsView(locationId, start, end) {
   const rows = accounts.map(a => {
     const g = (m) => m[a.id] || 0;
     const moneyIn = g(period.revIn) + g(period.trIn) + g(period.cbIn);
-    const moneyOut = g(period.varOut) + g(period.oneOut) + g(period.recOut) + g(period.trOut) + g(period.cbOut);
+    const moneyOut = g(period.varOut) + g(period.oneOut) + g(period.recOut) + g(period.trOut) + g(period.cbOut) + g(period.labOut);
     const priorNet = (g(prior.revIn) + g(prior.trIn) + g(prior.adj) + g(prior.cbIn)) -
-      (g(prior.varOut) + g(prior.oneOut) + g(prior.recOut) + g(prior.trOut) + g(prior.cbOut));
+      (g(prior.varOut) + g(prior.oneOut) + g(prior.recOut) + g(prior.trOut) + g(prior.cbOut) + g(prior.labOut));
     const adjustment = g(period.adj);
     return {
       id: a.id, name: a.name, opening_balance: a.opening_balance, type: a.type || 'debit', card_group: a.card_group,
@@ -484,12 +492,15 @@ function accountsView(locationId, start, end) {
   const taggedOut = Object.values(period.varOut).reduce((s, v) => s + v, 0) +
     Object.values(period.oneOut).reduce((s, v) => s + v, 0) +
     Object.values(period.recOut).reduce((s, v) => s + v, 0) +
-    Object.values(period.cbOut).reduce((s, v) => s + v, 0);
+    Object.values(period.cbOut).reduce((s, v) => s + v, 0) +
+    Object.values(period.labOut).reduce((s, v) => s + v, 0);
   // Commissions are never account-tagged (the platforms deduct them before
   // paying out) and scheduled team cost isn't paid from an account here either.
   // Accounts move the full price of each purchase (part of it out of a
   // monedero), so the tie-out uses costs before the cashback discount.
-  const costsExclCommissions = sum.costs.gross - sum.costs.commissions - sum.costs.labor;
+  // Scheduled payroll counts here only when it accrues into an account.
+  const laborTagged = Object.values(period.labOut).reduce((s, v) => s + v, 0);
+  const costsExclCommissions = sum.costs.gross - sum.costs.commissions - sum.costs.labor + laborTagged;
   return {
     accounts: rows,
     unassigned: {

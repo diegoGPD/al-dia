@@ -423,7 +423,7 @@
   // ---- payment + monedero ---------------------------------------------------
   // Chips grouped by type with badges (no balances on the phone). A monedero
   // can earn cashback on this purchase or pay part / all of it.
-  const GRUPO = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito' };
+  const GRUPO = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', payable: 'Por pagar (se paga después)' };
   const normTxt = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
   function badgesOf(c, d) {
     let b = (c.badges || []).slice();
@@ -436,7 +436,7 @@
   function payHtml(d) {
     const cs = S.cat.cuentas;
     let h = '';
-    for (const t of ['debit', 'credit']) {
+    for (const t of ['debit', 'credit', 'payable']) {
       const g = cs.filter(c => (c.type || 'debit') === t);
       if (g.length) h += `<div class="hint" style="margin:4px 0">${GRUPO[t]}</div><div class="chips">${g.map(c =>
         `<button class="chip ${d.account_id === c.id ? 'on' : ''}" data-act="acc" data-id="${c.id}">${esc(c.nombre)} ${badgesOf(c, d)}</button>`).join('')}</div>`;

@@ -8,7 +8,9 @@ const { db } = require('../db');
 const calc = require('../calc');
 const { addDays, todayStr } = require('../lib/dates');
 
-const TYPES = ['debit', 'credit', 'cashback'];
+// payable = "por pagar": money owed (salaries, a supplier paid later). Costs
+// tagged to it raise what is owed; paying it is a transfer in from a bank.
+const TYPES = ['debit', 'credit', 'cashback', 'payable'];
 const typeOf = a => (a && TYPES.includes(a.type) ? a.type : 'debit');
 const round2 = n => Math.round(n * 100) / 100;
 
@@ -63,7 +65,7 @@ function chargesOf(rows, start, end) {
   for (const [loc, ids] of Object.entries(byLoc)) {
     const m = calc.accountMovement(Number(loc), start, end);
     for (const id of ids) {
-      for (const k of ['varOut', 'oneOut', 'recOut', 'trOut', 'cbOut']) total += m[k][id] || 0;
+      for (const k of ['varOut', 'oneOut', 'recOut', 'trOut', 'cbOut', 'labOut']) total += m[k][id] || 0;
     }
   }
   return total;
@@ -97,6 +99,12 @@ function creditStatus(a, today = todayStr()) {
   return out;
 }
 
+// ------------------------------------------------------------- payable -----
+function payableStatus(a, today = todayStr()) {
+  const rows = groupRows(a);
+  return { owed: round2(Math.max(0, -balanceOf(rows, today))), shared: rows.length > 1, sucursales: rows.map(r => r.location_id) };
+}
+
 // ------------------------------------------------------------ cashback -----
 function cashbackStatus(a, today = todayStr()) {
   const rows = groupRows(a);
@@ -128,6 +136,8 @@ function options(locationId, { amount = 0, store = '', revealAmounts = true } = 
         if (st.outstanding + amt > st.limit) o.badges.push({ kind: 'over', text: '⛔ sobre el límite' });
         else if (st.utilization >= 0.8) o.badges.push({ kind: 'warn', text: '⚠️ cerca del límite' });
       }
+    } else if (type === 'payable') {
+      o.payable = payableStatus(a);
     } else if (type === 'cashback') {
       const st = cashbackStatus(a);
       o.cashback = st;
@@ -145,9 +155,10 @@ function options(locationId, { amount = 0, store = '', revealAmounts = true } = 
     best.badges.unshift({ kind: 'best', text: '⭐ más crédito libre' });
     best.recommended = true;
   }
-  if (!revealAmounts) for (const o of out) { delete o.credit; delete o.cashback; delete o.headroom; }
-  const label = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', cashback: 'Monederos (cashback)' };
-  return { accounts: out, groups: TYPES.map(t => ({ type: t, label: label[t], accounts: out.filter(o => o.type === t) })).filter(g => g.accounts.length) };
+  if (!revealAmounts) for (const o of out) { delete o.credit; delete o.cashback; delete o.headroom; delete o.payable; }
+  const label = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', cashback: 'Monederos (cashback)', payable: 'Por pagar' };
+  const order = ['debit', 'credit', 'payable', 'cashback'];
+  return { accounts: out, groups: order.map(t => ({ type: t, label: label[t], accounts: out.filter(o => o.type === t) })).filter(g => g.accounts.length) };
 }
 
 // --------------------------------------------------- cashback on entries ----
@@ -262,5 +273,5 @@ function accountFields(b, cur = {}) {
   return f;
 }
 
-module.exports = { TYPES, typeOf, cycleFor, dueAfter, creditStatus, cashbackStatus, options,
+module.exports = { TYPES, typeOf, cycleFor, dueAfter, creditStatus, cashbackStatus, payableStatus, options,
   checkCashback, assertNoOverdraw, saveFor, removeFor, existingFor, existingAll, publicRows, specsFrom, applyToEntry, removeFromEntry, accountFields, groupRows, fail };

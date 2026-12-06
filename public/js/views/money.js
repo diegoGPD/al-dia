@@ -288,7 +288,7 @@
       ${periodBar({ current: { start: d.start, end: d.end, periodEnd: d.periodEnd } })}
       ${d.cards && d.cards.length ? `
       <div class="card">
-        <div class="card-title">Credit cards & cashback <span class="hint">(as of today)</span></div>
+        <div class="card-title">Cards, cashback & por pagar <span class="hint">(as of today)</span></div>
         ${d.cards.map(c => c.type === 'credit' ? (() => {
           const k = c.credit, u = k.limit ? Math.min(1, k.outstanding / k.limit) : 0;
           const cls = k.outstanding > k.limit ? 'bad' : u >= 0.8 ? 'warn' : 'good';
@@ -300,13 +300,20 @@
               this cycle ${money(k.cycleUsage || 0)} (since ${fmtDate(k.cycleStart)}) ·
               next cut <strong>${fmtDate(k.nextCut)}</strong> · pay by <strong>${fmtDate(k.nextDue)}</strong>
               ${cls === 'bad' ? ' · <span class="neg">over the limit</span>' : cls === 'warn' ? ' · <span class="neg">close to the limit</span>' : ''}</div>
+            ${k.outstanding > 0.005 ? `<button class="btn tiny pay-acc" data-id="${c.id}" data-name="${esc(c.name)}" data-owed="${k.outstanding}">Pagar tarjeta</button>` : ''}
           </div>`; })()
+        : c.type === 'payable' ? `<div class="acc-row">
+            <div class="acc-head"><strong>🧾 ${esc(c.name)}</strong>${c.payable.shared ? ' <span class="pill">shared</span>' : ''}
+              <span class="acc-balance ${c.payable.owed > 0.005 ? 'neg' : ''}">${money(c.payable.owed)} <span class="hint">owed</span></span></div>
+            <div class="acc-move hint">${c.issuer ? esc(c.issuer) + ' · ' : ''}${d.labor_account_id === c.id ? 'schedule payroll accrues here · ' : ''}costs tagged here add up until you pay</div>
+            ${c.payable.owed > 0.005 ? `<button class="btn tiny pay-acc" data-id="${c.id}" data-name="${esc(c.name)}" data-owed="${c.payable.owed}">Pagar</button>` : ''}
+          </div>`
         : `<div class="acc-row">
             <div class="acc-head"><strong>🎁 ${esc(c.name)}</strong>${c.cashback.shared ? ' <span class="pill">shared</span>' : ''}
               <span class="acc-balance">${money(c.cashback.balance)}</span></div>
             <div class="acc-move hint">${c.issuer ? esc(c.issuer) + ' · ' : ''}${c.cashback.rate ? `usually ${c.cashback.rate}% back` : 'cashback balance'}</div>
           </div>`).join('')}
-        <div class="hint">Card charges are the costs tagged to it; pay the card with a transfer from a bank. Cashback used lowers that day's costs (line "Cashback usado" on Costs); cashback earned doesn't change profit.</div>
+        <div class="hint">Card and por-pagar charges are the costs tagged to them; "Pagar" moves money from a bank or cash into them (profit doesn't change when you pay). Cashback used lowers that day's costs (line "Cashback usado" on Costs); cashback earned doesn't change profit.</div>
         ${d.cards.some(c => c.type === 'cashback') ? `
           <button class="btn" id="addCashback" style="margin-top:10px">+ Registrar cashback</button>
           <div class="hint">¿Se olvidó registrar lo que se ganó o se usó? Regístralo en su fecha, en la compra a la que pertenece.</div>
@@ -326,7 +333,8 @@
           <div class="acc-row">
             <div class="acc-head"><strong>${esc(a.name)}</strong>
               <span class="acc-balance-wrap">
-                <span class="acc-balance ${a.balance < 0 ? 'neg' : ''}">${a.type === 'credit' ? `${money(Math.max(0, -a.balance))} <span class="hint">owed</span>` : money(a.balance)}</span>
+                <span class="acc-balance ${a.balance < 0 ? 'neg' : ''}">${['credit', 'payable'].includes(a.type) ? `${money(Math.max(0, -a.balance))} <span class="hint">owed</span>` : money(a.balance)}</span>
+                ${a.type === 'debit' ? `<button class="btn tiny move-acc" data-id="${a.id}" aria-label="Transfer from ${esc(a.name)}">Transferir</button>` : ''}
                 <button class="icon-btn adjust-acc" data-id="${a.id}" data-name="${esc(a.name)}"
                   data-balance="${a.balance}" aria-label="Correct balance">✎</button>
               </span></div>
@@ -438,19 +446,26 @@
         };
       });
     };
-    app.querySelector('#addTransfer').onclick = async () => {
+    // One dialog for every way money moves between accounts: a plain transfer,
+    // "Transferir" from an account, and "Pagar" a card or a por-pagar account
+    // (from cash/bank only, amount pre-filled with what is owed).
+    const transferDialog = async ({ from = null, to = null, amount = '', title = 'Record a transfer', pay = false } = {}) => {
       const cats = await api(`/categories?${qLoc()}`);
-      const opts = cats.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+      const isDebit = a => !a.type || a.type === 'debit';
+      const opts = (list, sel) => list.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+      const fromList = pay ? cats.accounts.filter(isDebit) : cats.accounts;
+      const toList = pay ? cats.accounts.filter(a => a.id === to) : cats.accounts;
       modal(`
-        <h3>Record a transfer</h3>
+        <h3>${esc(title)}</h3>
         <form id="trForm">
           <label>Date<input type="date" name="date" value="${today()}" max="${today()}" required></label>
           <div class="row2">
-            <label>From<select name="from" required>${opts}</select></label>
-            <label>To<select name="to" required>${opts}</select></label>
+            <label>${pay ? 'Paid from' : 'From'}<select name="from" required>${opts(fromList, from)}</select></label>
+            <label>To<select name="to" required ${pay ? 'disabled' : ''}>${opts(toList, to)}</select></label>
           </div>
-          <label>Amount<input type="number" inputmode="decimal" step="any" min="0.01" name="amount" required placeholder="0"></label>
-          <label>Note <span class="hint">(optional)</span><input name="note" placeholder="Cash deposit"></label>
+          <label>Amount${pay ? ' <span class="hint">(what is owed — change it for a partial payment)</span>' : ''}
+            <input type="number" inputmode="decimal" step="any" min="0.01" name="amount" required placeholder="0" value="${amount}"></label>
+          <label>Note <span class="hint">(optional)</span><input name="note" placeholder="${pay ? 'Pago' : 'Cash deposit'}"></label>
           <div class="modal-actions">
             <button type="button" class="btn" data-close>Cancel</button>
             <button type="submit" class="btn primary">Save transfer</button>
@@ -458,20 +473,25 @@
         </form>`, (wrap, close) => {
         wrap.querySelector('[data-close]').onclick = close;
         const sel = wrap.querySelectorAll('select');
-        if (sel[1].options.length > 1) sel[1].selectedIndex = 1;
+        if (!pay && to === null && sel[1].options.length > 1)
+          sel[1].selectedIndex = [...sel[1].options].findIndex(o => o.value !== sel[0].value);
         wrap.querySelector('#trForm').onsubmit = async e => {
           e.preventDefault();
           const f = new FormData(e.target);
           try {
             await api('/transfers', { method: 'POST', body: {
               location_id: state.locationId, date: f.get('date'),
-              from_account_id: Number(f.get('from')), to_account_id: Number(f.get('to')),
-              amount: Number(f.get('amount')), note: f.get('note') } });
-            close(); toast('Transfer saved'); render();
+              from_account_id: Number(f.get('from')), to_account_id: pay ? to : Number(f.get('to')),
+              amount: Number(f.get('amount')), note: f.get('note') || (pay ? 'Pago' : '') } });
+            close(); toast(pay ? 'Payment saved' : 'Transfer saved'); render();
           } catch (err) { toast(err.message, true); }
         };
       });
     };
+    app.querySelector('#addTransfer').onclick = () => transferDialog();
+    app.querySelectorAll('.move-acc').forEach(b => b.onclick = () => transferDialog({ from: Number(b.dataset.id), title: 'Transferir' }));
+    app.querySelectorAll('.pay-acc').forEach(b => b.onclick = () => transferDialog({
+      to: Number(b.dataset.id), amount: Number(b.dataset.owed).toFixed(2), title: `Pagar ${b.dataset.name}`, pay: true }));
     app.querySelectorAll('.del-transfer').forEach(b => b.onclick = async () => {
       if (!confirm('Delete this transfer?')) return;
       await api(`/transfers/${b.dataset.id}?${qLoc()}`, { method: 'DELETE' });

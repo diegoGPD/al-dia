@@ -394,11 +394,11 @@
   const blankExp = () => ({ id: null, amount: '', category_id: null, account_id: null, note: '', photo: null, earn: null, redeem: null });
   // Payment chips grouped by type with badges (no balances on the tablet), and
   // a monedero: earn cashback on this purchase, or use its balance to pay.
-  const GRUPO = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito' };
+  const GRUPO = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', payable: 'Por pagar (se paga después)' };
   const badges = a => (a.badges || []).map(b => `<span class="bdg ${b.kind}">${esc(b.text)}</span>`).join('');
   function payHtml(m) {
     let h = '';
-    for (const t of ['debit', 'credit']) {
+    for (const t of ['debit', 'credit', 'payable']) {
       const g = m.accounts.filter(a => (a.type || 'debit') === t);
       if (g.length) h += `<div class="hint" style="margin:6px 0 4px">${GRUPO[t]}</div><div class="chips">${g.map(a =>
         `<button class="chip ${exp.account_id === a.id ? 'on' : ''}" data-act="xAcc" data-id="${a.id}">${esc(a.name)} ${badges(a)}</button>`).join('')}</div>`;

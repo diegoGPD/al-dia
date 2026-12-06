@@ -158,7 +158,7 @@ if (locSel && savedLoc && [...locSel.options].some(o => o.value === savedLoc)) l
 // ---- pagado con + cashback ----
 const curLoc = () => locSel ? Number(locSel.value) : META.locations[0].id;
 const PAY = { account_id: null, earn: null, redeem: null };   // a purchase can earn AND use cashback
-const GROUP = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito' };
+const GROUP = { debit: 'Efectivo y bancos', credit: 'Tarjetas de crédito', payable: 'Por pagar (se paga después)' };
 const hx = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function badgeHtml(a) { return (a.badges || []).map(b => '<span class="bdg ' + b.kind + '">' + hx(b.text) + '</span>').join(''); }
 function renderPay() {
@@ -167,7 +167,7 @@ function renderPay() {
   if (!accs.length) { el.innerHTML = ''; return; }
   const chip = a => '<button type="button" class="chip' + (PAY.account_id === a.id ? ' on' : '') + '" data-pay="' + a.id + '">' + hx(a.name) + ' ' + badgeHtml(a) + '</button>';
   let h = '<div class="lbl">Pagado con</div>';
-  for (const t of ['debit', 'credit']) {
+  for (const t of ['debit', 'credit', 'payable']) {
     const g = accs.filter(a => (a.type || 'debit') === t);
     if (g.length) h += '<div class="glbl">' + GROUP[t] + '</div><div class="chips">' + g.map(chip).join('') + '</div>';
   }

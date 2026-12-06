@@ -324,9 +324,74 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   r = (await owner('GET', `/dashboard${LT}&granularity=day&date=${D}`)).json;
   chk('dashboard reports the same profit', true, near(r.current.profit, -1300));
 
+  console.log('== sales land in each channel\'s default account ==');
+  const cats0 = (await owner('GET', `/categories${L}`)).json;
+  const efe = cats0.revenue.find(c => c.name === 'Efectivo en tienda').id;
+  const tar = cats0.revenue.find(c => c.name === 'Tarjeta en tienda').id;
+  const uber = cats0.revenue.find(c => /Uber Eats/.test(c.name)).id;
+  chk('a card can\'t be a sales default', 400, (await owner('PUT', `/categories/revenue/${tar}${L}`, { location_id: MTY, default_account_id: banorte })).status);
+  await owner('PUT', `/categories/revenue/${efe}${L}`, { location_id: MTY, default_account_id: cash });
+  await owner('PUT', `/categories/revenue/${tar}${L}`, { location_id: MTY, default_account_id: bank });
+  chk('defaults saved', [cash, bank], [efe, tar].map(id => q1('SELECT default_account_id a FROM revenue_categories WHERE id = ?', id).a));
+  const SD = addDays(today, -3);
+  await owner('PUT', '/revenue', { location_id: MTY, date: SD, items: [{ category_id: efe, amount: 1000 }, { category_id: tar, amount: 2000 }, { category_id: uber, amount: 500 }], accounts: [] });
+  const split = acc => (q1(`SELECT amount a FROM revenue_account_items rai JOIN revenue_entries re ON re.id = rai.entry_id
+    WHERE re.location_id = ? AND re.date = ? AND rai.account_id = ?`, MTY, SD, acc) || {}).a || 0;
+  chk('no split typed → cash 1000, bank 2000; Uber (no default) unassigned', [1000, 2000, 500],
+    [split(cash), split(bank), calc.accountsView(MTY, SD, SD).unassigned.moneyIn]);
+  await owner('PUT', '/revenue', { location_id: MTY, date: SD, items: [{ category_id: efe, amount: 1000 }, { category_id: tar, amount: 2000 }],
+    accounts: [{ account_id: bank, amount: 3000 }] });
+  chk('a split typed by hand always wins', [0, 3000], [split(cash), split(bank)]);
+  // PideDirecto: a store card order follows the channel default (it used to land nowhere)
+  const pd = require('../src/integrations/pidedirecto');
+  const PD = addDays(today, -4);
+  db.prepare(`INSERT INTO pd_orders (order_id, location_id, date, channel, payment_method, amount, status, source) VALUES
+    ('t-1', ?, ?, 'PIDEDIRECTOPOS', 'CARD', 300, 'COMPLETE', 'test'), ('t-2', ?, ?, 'PIDEDIRECTOPOS', 'CASH', 200, 'COMPLETE', 'test'),
+    ('t-3', ?, ?, 'UBER_EATS', 'CARD', 400, 'COMPLETE', 'test')`).run(MTY, PD, MTY, PD, MTY, PD);
+  pd.rebuildDay(MTY, PD);
+  const splitPD = acc => (q1(`SELECT amount a FROM revenue_account_items rai JOIN revenue_entries re ON re.id = rai.entry_id
+    WHERE re.location_id = ? AND re.date = ? AND rai.account_id = ?`, MTY, PD, acc) || {}).a || 0;
+  const delivery = q1(`SELECT id FROM accounts WHERE location_id = ? AND name = 'Delivery apps'`, MTY).id;
+  chk('PideDirecto: card → Bank 1 (default), cash → Cash (default), Uber → Delivery apps (as before)', [300, 200, 400],
+    [splitPD(bank), splitPD(cash), splitPD(delivery)]);
+
+  console.log('== por pagar: costs add up, "Pagar" pays them, profit unchanged by paying ==');
+  r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'Nómina por pagar', type: 'payable', issuer: 'Equipo', opening_balance: 500 });
+  const nom = r.json.id;
+  chk('owed right now stored as debt', -500, q1('SELECT opening_balance b FROM accounts WHERE id = ?', nom).b);
+  const recCat = cats0.recurring.find(c => /Salaries/.test(c.name)).id;
+  const PS = addDays(today, -9);
+  r = await owner('POST', '/recurring', { location_id: MTY, category_id: recCat, description: 'Sueldos base', amount: 7000, frequency: 'weekly', start_date: PS, account_id: nom });
+  chk('recurring salaries tagged to por pagar', 200, r.status);
+  const owed = () => cards.payableStatus(q1('SELECT * FROM accounts WHERE id = ?', nom)).owed;
+  chk('owed = 500 + 10 days × 1000', 10500, Math.round(owed()));
+  const profitBefore = calc.summary(MTY, today, today).profit;
+  const bankBefore = bal(MTY, bank);
+  r = await owner('POST', '/transfers', { location_id: MTY, date: today, from_account_id: bank, to_account_id: nom, amount: 10500, note: 'Pago' });
+  chk('"Pagar" (transfer from the bank) clears it', [200, 0], [r.status, Math.round(owed())]);
+  chk('…the bank went down by the payment', true, near(bal(MTY, bank), bankBefore - 10500));
+  chk('…and profit did not move', true, near(calc.summary(MTY, today, today).profit, profitBefore));
+  const opt = (await owner('GET', `/accounts/options${L}`)).json;
+  chk('selectors group it as "Por pagar"', true, opt.groups.some(g => g.type === 'payable' && g.accounts.some(a => a.id === nom)));
+
+  console.log('== team schedule payroll accrues into a por pagar account ==');
+  chk('only a por pagar account can take it', 400, (await owner('PUT', `/accounts/labor${L}`, { location_id: MTY, account_id: cash })).status);
+  chk('set', 200, (await owner('PUT', `/accounts/labor${L}`, { location_id: MTY, account_id: nom })).status);
+  const emp = (await owner('POST', `/employees${L}`, { location_id: MTY, name: 'Ana', pay_type: 'hourly', rate: 65, start_date: '2025-01-01' })).json.id;
+  const turn = (await owner('POST', `/schedule/turns${L}`, { location_id: MTY, date: today, label: 'Mañana', start_min: 540, end_min: 1020 })).json.id;
+  await owner('POST', `/schedule/turns/${turn}/assign${L}`, { location_id: MTY, employee_id: emp });
+  chk('an 8 h shift (520) is now owed', 520, Math.round(owed()));
+  const vL = calc.accountsView(MTY, today, today);
+  const trOut = 1500 + 10500;   // card payment + salaries payment, both today, both out of Bank 1
+  chk('accounts still tie out with costs (payroll counted once)', true,
+    near(vL.accounts.reduce((s2, a) => s2 + a.moneyOut, 0) - trOut + vL.unassigned.moneyOut, vL.totals.costs));
+  chk('settings report where payroll accrues', nom, (await owner('GET', `/categories${L}`)).json.labor_account_id);
+  await owner('DELETE', `/categories/accounts/${nom}${L}`);
+  chk('archiving that account stops the accrual', null, q1('SELECT labor_account_id l FROM locations WHERE id = ?', MTY).l);
+
   console.log('== accounts page carries card status ==');
   const v = (await owner('GET', `/accounts-view${L}&granularity=day`)).json;
-  chk('cards listed with their status', ['Banorte Oro', 'BBVA Azul', 'HEB Monedero', 'Costco Recompensas'], v.cards.map(c => c.name));
+  chk('cards listed with their status', ['Banorte Oro', 'BBVA Azul', 'HEB Monedero', 'Costco Recompensas'], v.cards.filter(c => c.type !== 'payable').map(c => c.name));
   chk('cashback moves listed', true, v.cashbackMoves.length > 0);
   chk('an account with history is archived, not deleted', true, (await owner('DELETE', `/categories/accounts/${heb}${L}`)).json.archived);
 
