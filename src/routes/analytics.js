@@ -58,6 +58,14 @@ module.exports = (r) => {
       breakEven: be,
       benchmarks: calc.benchmarks(current),
       trend: calc.trend(req.locationId, end > today ? today : end, 30),
+      // The chart follows the period on the page: one row per day of it, up
+      // to today (a future period has none yet). Same daily math as trend.
+      periodTrend: (() => {
+        const last = end > today ? today : end;
+        if (last < start) return [];
+        const days = Math.round((Date.parse(last) - Date.parse(start)) / 864e5) + 1;
+        return calc.trend(req.locationId, last, Math.min(days, 400));
+      })(),
       consistency: check,
       // How much of the chosen period has actually happened — a partial week
       // carries a whole week's bulk purchases against only part of its sales.

@@ -446,3 +446,10 @@ details[open].card > summary { margin-bottom: 12px; }
   .stat-grid { grid-template-columns: 1fr 1fr 1fr 1fr; }
   .stat-card.wide { grid-column: 1 / -1; }
 }
+
+/* Day view bars on the home chart */
+.ch-bar.rev { fill: var(--green); }
+.ch-bar.cost { fill: var(--red); }
+.ch-bar.net { fill: #2a9d8f; }
+.ch-val { font-weight: 700; fill: var(--ink, #1e2a26); }
+.legend .dot.net { background: #2a9d8f; }

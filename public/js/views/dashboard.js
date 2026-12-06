@@ -8,6 +8,46 @@
   // ======================================================================
   // Dashboard
   // ======================================================================
+  // The chart follows the period chosen on the page: a day is three bars
+  // (in, out, kept); a week, month or custom period is one point per day.
+  const chartTitle = d => state.granularity === 'day' ? 'This day'
+    : state.granularity === 'week' ? 'This week, day by day'
+    : state.granularity === 'month' ? 'This month, day by day'
+    : 'This period, day by day';
+
+  function barChart(bars) {
+    const W = 640, H = 200, PAD = { l: 8, r: 8, t: 22, b: 26 };
+    const vals = bars.map(b => b.value);
+    const max = Math.max(...vals, 0), min = Math.min(...vals, 0);
+    const span = (max - min) || 1;
+    const y = v => PAD.t + (max - v) / span * (H - PAD.t - PAD.b);
+    const slot = (W - PAD.l - PAD.r) / bars.length, bw = Math.min(110, slot * 0.55);
+    return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${esc(bars.map(b => b.label + ' ' + money(b.value)).join(', '))}">
+      <line x1="${PAD.l}" y1="${y(0)}" x2="${W - PAD.r}" y2="${y(0)}" class="ch-axis"/>
+      ${bars.map((b, i) => {
+        const cx = PAD.l + slot * i + slot / 2, top = Math.min(y(b.value), y(0)), h = Math.max(1, Math.abs(y(b.value) - y(0)));
+        return `<rect x="${cx - bw / 2}" y="${top}" width="${bw}" height="${h}" rx="6" class="ch-bar ${b.cls}"/>
+          <text x="${cx}" y="${b.value >= 0 ? top - 6 : top + h + 14}" text-anchor="middle" class="ch-label ch-val">${money(b.value)}</text>
+          <text x="${cx}" y="${H - 6}" text-anchor="middle" class="ch-label">${esc(b.label)}</text>`;
+      }).join('')}
+    </svg>`;
+  }
+
+  function periodChart(d) {
+    if (state.granularity === 'day') {
+      const c = d.current;
+      return barChart([
+        { label: 'Money in', value: c.revenue, cls: 'rev' },
+        { label: 'Money out', value: c.costs.total, cls: 'cost' },
+        { label: 'Kept', value: c.profit, cls: c.profit >= 0 ? 'net' : 'cost' }]);
+    }
+    const rows = d.periodTrend || [];
+    if (!rows.length) return '<div class="hint" style="padding:24px 0;text-align:center">Nothing yet — this period hasn\'t started.</div>';
+    if (rows.length === 1) return barChart([
+      { label: 'Money in', value: rows[0].revenue, cls: 'rev' },
+      { label: 'Money out', value: rows[0].costs, cls: 'cost' }]);
+    return trendChart(rows);
+  }
   registerRoute('dashboard', async () => {
     const d = await fetchDashboard();
     const c = d.current, p = d.previous, be = d.breakEven;
@@ -154,11 +194,12 @@
       </div>
       ${beCard}
       <div class="card">
-        <div class="card-title">Last 30 days</div>
-        ${trendChart(d.trend)}
+        <div class="card-title">${chartTitle(d)}</div>
+        ${periodChart(d)}
         <div class="legend">
           <span><i class="dot rev"></i>Money in</span>
           <span><i class="dot cost"></i>Money out</span>
+          ${state.granularity === 'day' ? '<span><i class="dot net"></i>Kept</span>' : ''}
         </div>
       </div>
       ${bmCard}

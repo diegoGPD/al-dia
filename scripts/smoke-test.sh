@@ -47,6 +47,13 @@ chk "BE rate is commissions only" 0.2 "$(echo "$D" | python3 -c 'import json,sys
 chk "BE agrees with profit" "True" "$(echo "$D" | python3 -c 'import json,sys;d=json.load(sys.stdin);print((d["current"]["profit"]>0)==(d["breakEven"]["status"]=="above"))')"
 chk "invoiced split" 7620 "$(echo "$D" | python3 -c 'import json,sys;print(round(json.load(sys.stdin)["current"]["invoiced"]["total"]))')"
 
+echo "== home chart follows the period =="
+chk "day → 1 row" 1 "$(curl -s $C "$B/dashboard?location=1&granularity=day&date=2026-01-05" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["periodTrend"]))')"
+chk "week → 7 rows" 7 "$(curl -s $C "$B/dashboard?location=1&granularity=week&date=2026-01-07" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["periodTrend"]))')"
+chk "month → 31 rows" 31 "$(curl -s $C "$B/dashboard?location=1&granularity=month&date=2026-01-15" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["periodTrend"]))')"
+chk "custom → its days" 10 "$(curl -s $C "$B/dashboard?location=1&granularity=custom&start=2026-01-01&end=2026-01-10" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["periodTrend"]))')"
+chk "chart day = dashboard day" "True" "$(curl -s $C "$B/dashboard?location=1&granularity=week&date=2026-01-07" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(abs(sum(r["costs"] for r in d["periodTrend"])-d["current"]["costs"]["total"])<0.01)')"
+
 echo "== loyalty: refresh all cards =="
 chk "refresh needs owner" 401 "$(curl -s -X POST $B/loyalty/refresh-cards -o /dev/null -w '%{http_code}')"
 chk "refresh with no wallets yet" '{"ok":true,"apple":0,"google":0,"googleClass":false}' "$(curl -s $C -X POST $B/loyalty/refresh-cards)"
