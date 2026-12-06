@@ -11,3 +11,6 @@ wallet-secrets/
 *.key
 *.cer
 *.pem
+
+# Files Claude sends to the chat land here; never part of the app
+Claude outputs/
