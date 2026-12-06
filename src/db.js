@@ -974,4 +974,19 @@ db.exec(`
   );
 `);
 
+// PideDirecto: the owner's own mapping from a POS channel + payment method to
+// one of their sales channels, and the sales channel each order took WHEN IT
+// ARRIVED. Orders already in the ledger keep NULL (the built-in rules), so a
+// mapping only ever affects orders that come in after it.
+db.exec(`CREATE TABLE IF NOT EXISTS pd_payment_map (
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL,
+  payment_method TEXT NOT NULL,
+  category_id INTEGER NOT NULL REFERENCES revenue_categories(id),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (location_id, channel, payment_method)
+)`);
+if (db.prepare("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='pd_orders'").get() && !hasColumn('pd_orders', 'category_id'))
+  db.exec('ALTER TABLE pd_orders ADD COLUMN category_id INTEGER REFERENCES revenue_categories(id)');
+
 module.exports = { db, DATA_DIR, createLocation };

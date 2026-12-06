@@ -173,6 +173,15 @@ function staffRoutes(r) {
   });
 
   // Channel commission rates (PideDirecto view onto the editable categories)
+  // POS channel + payment method → the owner's sales channel (incoming orders only).
+  r.get('/webhooks/pd-payments', requireOwner, checkLocation, (req, res) => {
+    res.json(pd.paymentMethods(req.locationId, Math.min(366, Math.max(1, Number(req.query.days) || 90))));
+  });
+  r.put('/webhooks/pd-payments', requireOwner, checkLocation, (req, res) => {
+    try { res.json(pd.savePaymentMap(req.locationId, req.body.rows)); }
+    catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  });
+
   r.get('/webhooks/pd-rates', requireOwner, checkLocation, (req, res) => {
     res.json(pd.ratesView(req.locationId));
   });

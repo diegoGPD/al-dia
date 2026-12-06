@@ -225,6 +225,10 @@
             ? `${c.commission_percent}% commission · ${c.commission_invoiced ? 'invoiced' : 'not invoiced'}`
             : 'No commission') + ` · lands in ${c.default_account_id && cats.accounts.find(a => a.id === c.default_account_id)
               ? '<strong>' + esc(cats.accounts.find(a => a.id === c.default_account_id).name) + '</strong>' : 'no default (unassigned)'}`)}
+        <div style="margin:6px 0 12px">
+          <button class="btn tiny" id="pdPayments">🔎 Buscar métodos de pago del POS (últimos 3 meses)</button>
+          <div class="hint">Asigna cada canal + método de pago de PideDirecto a tu canal de venta. Solo aplica a las órdenes que lleguen desde ahora.</div>
+        </div>
         ${group('Day-to-day costs', 'variable', cats.variable, c =>
           `${c.entry_mode === 'percent' ? `Suggested as ${c.default_percent || 0}% of sales` : 'Entered as an amount'}
            · ${c.default_invoiced ? 'usually invoiced' : 'usually not invoiced'}
@@ -323,6 +327,41 @@
 
     // categories
     app.querySelectorAll('.add-cat').forEach(b => b.onclick = () => addCategory(b.dataset.group));
+    // POS payment methods → the owner's sales channels (incoming orders only).
+    const pdBtn = app.querySelector('#pdPayments');
+    if (pdBtn) pdBtn.onclick = async () => {
+      let d;
+      try { d = await api(`/webhooks/pd-payments?${qLoc()}`); } catch (err) { return toast(err.message, true); }
+      const label = r => `${esc(r.channel || '?')} · ${esc(r.payment_method || 'sin método')}`;
+      const opts = sel => d.channels.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+      modal(`
+        <h3>Métodos de pago del POS</h3>
+        <p class="hint">${d.methods.length ? `Órdenes del ${fmtDate(d.dataFrom)} al ${fmtDate(d.dataTo)}${d.dataFrom > d.from ? ` — no hay órdenes guardadas antes de esa fecha` : ''}.` : 'No hay órdenes del POS en los últimos 3 meses.'}
+          Lo que elijas aquí <strong>solo aplica a órdenes nuevas</strong>; las que ya están en Al Día no cambian.</p>
+        <form id="pdForm">
+          ${d.methods.map((r, i) => `<div class="list-row" style="align-items:flex-start">
+            <div><strong>${label(r)}</strong>
+              <div class="hint">${r.orders} órdenes · ${money(r.total)} · hoy: ${r.builtin ? esc(r.builtin.name) : '<span class="neg">sin clasificar</span>'}</div></div>
+            <div class="list-right"><select data-i="${i}" style="max-width:200px">
+              <option value="">${r.builtin ? 'Regla actual (' + esc(r.builtin.name) + ')' : 'Sin clasificar'}</option>${opts(r.mapped)}</select></div>
+          </div>`).join('')}
+          <div class="modal-actions"><button type="button" class="btn" data-close>Cerrar</button>
+            ${d.methods.length ? '<button type="submit" class="btn primary">Guardar</button>' : ''}</div>
+        </form>`, (wrap, close) => {
+        wrap.querySelector('[data-close]').onclick = close;
+        wrap.querySelector('#pdForm').onsubmit = async e => {
+          e.preventDefault();
+          const rows = [...wrap.querySelectorAll('select[data-i]')].map(sel => {
+            const r = d.methods[Number(sel.dataset.i)];
+            return { channel: r.channel, payment_method: r.payment_method, category_id: Number(sel.value) || null };
+          }).filter(r => r.payment_method);
+          try {
+            await api(`/webhooks/pd-payments?${qLoc()}`, { method: 'PUT', body: { location_id: state.locationId, rows } });
+            close(); toast('Guardado: aplica a las órdenes que lleguen desde ahora');
+          } catch (err) { toast(err.message, true); }
+        };
+      });
+    };
     const laborAcc = app.querySelector('#laborAcc');
     if (laborAcc) laborAcc.onchange = async () => {
       try {

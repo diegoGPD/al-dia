@@ -355,6 +355,43 @@ const bal = (loc, id) => calc.accountsView(loc, todayStr(), todayStr()).accounts
   chk('PideDirecto: card → Bank 1 (default), cash → Cash (default), Uber → Delivery apps (as before)', [300, 200, 400],
     [splitPD(bank), splitPD(cash), splitPD(delivery)]);
 
+  console.log('== POS payment methods → my sales channels, incoming orders only ==');
+  const OLD = addDays(today, -20), NEW = addDays(today, -1);
+  // an order already in the ledger before any mapping: the rules don't know PAYMENT_TERMINAL
+  pd.upsertOrder(MTY, { orderId: 'old-term', date: OLD, channel: 'PIDEDIRECTOPOS', paymentMethod: 'PAYMENT_TERMINAL', amount: 250, status: 'COMPLETE' }, 'test');
+  pd.rebuildDay(MTY, OLD);
+  const dayTotalOn = (d, cat) => (q1(`SELECT ri.amount a FROM revenue_items ri JOIN revenue_entries re ON re.id = ri.entry_id
+    WHERE re.location_id = ? AND re.date = ? AND ri.category_id = ?`, MTY, d, cat) || {}).a || 0;
+  let pm = (await owner('GET', `/webhooks/pd-payments${L}`)).json;
+  const term = pm.methods.find(m => m.channel === 'PIDEDIRECTOPOS' && m.payment_method === 'PAYMENT_TERMINAL');
+  chk('the search finds the method and says the rules leave it unclassified', [1, 250, null], [term.orders, term.total, term.builtin]);
+  chk('…and reports which dates the data covers', true, !!pm.dataFrom && pm.dataTo >= pm.dataFrom);
+  chk('a channel from another sucursal is refused', 400, (await owner('PUT', `/webhooks/pd-payments${L}`, { location_id: MTY,
+    rows: [{ channel: 'PIDEDIRECTOPOS', payment_method: 'PAYMENT_TERMINAL', category_id: q1('SELECT id FROM revenue_categories WHERE location_id = ? LIMIT 1', TRC).id }] })).status);
+  r = await owner('PUT', `/webhooks/pd-payments${L}`, { location_id: MTY, rows: [{ channel: 'PIDEDIRECTOPOS', payment_method: 'PAYMENT_TERMINAL', category_id: tar }] });
+  chk('mapping saved', [200, tar], [r.status, r.json.methods.find(m => m.payment_method === 'PAYMENT_TERMINAL').mapped]);
+  pd.rebuildDay(MTY, OLD);
+  chk('the old order is NOT moved by the new mapping (day rebuilt)', 0, dayTotalOn(OLD, tar));
+  pd.upsertOrder(MTY, { orderId: 'old-term', date: OLD, channel: 'PIDEDIRECTOPOS', paymentMethod: 'PAYMENT_TERMINAL', amount: 250, status: 'COMPLETE' }, 'backfill');
+  pd.rebuildDay(MTY, OLD);
+  chk('…not even when it is fetched again by reconciliation', 0, dayTotalOn(OLD, tar));
+  pd.upsertOrder(MTY, { orderId: 'new-term', date: NEW, channel: 'PIDEDIRECTOPOS', paymentMethod: 'PAYMENT_TERMINAL', amount: 400, status: 'COMPLETE' }, 'webhook');
+  pd.rebuildDay(MTY, NEW);
+  chk('a new order follows the mapping → Tarjeta en tienda', 400, dayTotalOn(NEW, tar));
+  chk('…and lands in that channel\'s default account (Bank 1)', 400, (q1(`SELECT rai.amount a FROM revenue_account_items rai JOIN revenue_entries re ON re.id = rai.entry_id
+    WHERE re.location_id = ? AND re.date = ? AND rai.account_id = ?`, MTY, NEW, bank) || {}).a || 0);
+  // details pending: payment method unknown at first, known later → still an incoming order
+  pd.upsertOrder(MTY, { orderId: 'late-pay', date: NEW, channel: 'PIDEDIRECTOPOS', paymentMethod: null, amount: 0, status: 'COMPLETE' }, 'webhook');
+  pd.upsertOrder(MTY, { orderId: 'late-pay', date: NEW, channel: 'PIDEDIRECTOPOS', paymentMethod: 'PAYMENT_TERMINAL', amount: 100, status: 'COMPLETE' }, 'webhook');
+  pd.rebuildDay(MTY, NEW);
+  chk('an order whose payment method arrives later is mapped too', 500, dayTotalOn(NEW, tar));
+  // changing the mapping later doesn't move orders already in
+  await owner('PUT', `/webhooks/pd-payments${L}`, { location_id: MTY, rows: [{ channel: 'PIDEDIRECTOPOS', payment_method: 'PAYMENT_TERMINAL', category_id: efe }] });
+  pd.rebuildDay(MTY, NEW);
+  chk('re-mapping later keeps orders already in where they were', [500, 0], [dayTotalOn(NEW, tar), dayTotalOn(NEW, efe)]);
+  await owner('PUT', `/webhooks/pd-payments${L}`, { location_id: MTY, rows: [{ channel: 'PIDEDIRECTOPOS', payment_method: 'PAYMENT_TERMINAL', category_id: null }] });
+  chk('clearing a mapping removes it', 0, q1('SELECT COUNT(*) c FROM pd_payment_map WHERE location_id = ?', MTY).c);
+
   console.log('== por pagar: costs add up, "Pagar" pays them, profit unchanged by paying ==');
   r = await owner('POST', `/categories/accounts${L}`, { location_id: MTY, name: 'Nómina por pagar', type: 'payable', issuer: 'Equipo', opening_balance: 500 });
   const nom = r.json.id;

@@ -209,14 +209,82 @@ function resolveLocation(storeId) {
   return row ? row.id : null;
 }
 
+// The owner's mapping for a channel + payment method at this sucursal, if any.
+function mappedCategory(locationId, channel, payment) {
+  if (!locationId || !channel || !payment) return null;
+  const m = db.prepare(
+    `SELECT m.category_id FROM pd_payment_map m JOIN revenue_categories c ON c.id = m.category_id AND c.active = 1
+      WHERE m.location_id = ? AND m.channel = ? AND m.payment_method = ?`).get(locationId, channel, payment);
+  return m ? m.category_id : null;
+}
+
 function upsertOrder(locationId, o, source) {
-  db.prepare(`INSERT INTO pd_orders (order_id, location_id, date, channel, payment_method, amount, status, source, store_id, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))
+  // The sales channel is decided when the order ARRIVES (or when its payment
+  // method first becomes known) and then kept: changing the mapping later, or
+  // re-fetching an old order, never moves an order that is already in.
+  db.prepare(`INSERT INTO pd_orders (order_id, location_id, date, channel, payment_method, amount, status, source, store_id, category_id, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))
     ON CONFLICT (order_id) DO UPDATE SET
       location_id = excluded.location_id, date = excluded.date, channel = excluded.channel,
       payment_method = excluded.payment_method, amount = excluded.amount, status = excluded.status,
-      store_id = COALESCE(excluded.store_id, pd_orders.store_id), updated_at = datetime('now')`)
-    .run(o.orderId, locationId, o.date, o.channel, o.paymentMethod, o.amount, o.status, source, o.storeId || null);
+      store_id = COALESCE(excluded.store_id, pd_orders.store_id),
+      category_id = COALESCE(pd_orders.category_id,
+        CASE WHEN COALESCE(pd_orders.payment_method, '') = '' THEN excluded.category_id END),
+      updated_at = datetime('now')`)
+    .run(o.orderId, locationId, o.date, o.channel, o.paymentMethod, o.amount, o.status, source, o.storeId || null,
+      mappedCategory(locationId, o.channel, o.paymentMethod));
+}
+
+// Every channel + payment method seen in the last `days` days of orders, with
+// where each lands today, so the owner can map the ones the rules don't know.
+function paymentMethods(locationId, days = 90) {
+  const today = new Date(Date.now() - 6 * 3600e3).toISOString().slice(0, 10);
+  const from = new Date(Date.parse(today) - (days - 1) * 86400e3).toISOString().slice(0, 10);
+  const { categoryFor } = buildMapping(locationId);
+  const names = Object.fromEntries(db.prepare('SELECT id, name FROM revenue_categories WHERE location_id = ?').all(locationId).map(c => [c.id, c.name]));
+  const map = Object.fromEntries(db.prepare('SELECT channel, payment_method, category_id FROM pd_payment_map WHERE location_id = ?')
+    .all(locationId).map(m => [`${m.channel}|${m.payment_method}`, m.category_id]));
+  const rows = db.prepare(
+    `SELECT channel, COALESCE(payment_method, '') payment_method, COUNT(*) orders, COALESCE(SUM(amount),0) total,
+            MIN(date) first, MAX(date) last
+       FROM pd_orders WHERE location_id = ? AND status = 'COMPLETE' AND date BETWEEN ? AND ?
+      GROUP BY channel, COALESCE(payment_method, '') ORDER BY total DESC`).all(locationId, from, today);
+  const span = db.prepare(`SELECT MIN(date) a, MAX(date) b FROM pd_orders WHERE location_id = ? AND status = 'COMPLETE' AND date BETWEEN ? AND ?`)
+    .get(locationId, from, today);
+  return {
+    from, to: today, dataFrom: span.a, dataTo: span.b,
+    channels: db.prepare('SELECT id, name FROM revenue_categories WHERE location_id = ? AND active = 1 ORDER BY position, id').all(locationId),
+    methods: rows.map(r => {
+      const builtin = categoryFor(r.channel, r.payment_method);
+      const mapped = map[`${r.channel}|${r.payment_method}`] || null;
+      return { ...r, builtin: builtin ? { id: builtin, name: names[builtin] } : null, mapped };
+    })
+  };
+}
+
+// rows: [{ channel, payment_method, category_id | null }]. null removes the
+// mapping (back to the built-in rules). Only affects orders arriving from now.
+function savePaymentMap(locationId, rows) {
+  const valid = new Set(db.prepare('SELECT id FROM revenue_categories WHERE location_id = ? AND active = 1').all(locationId).map(c => c.id));
+  for (const r of rows || []) {
+    if (!r || !r.channel || !r.payment_method) continue;
+    if (r.category_id && !valid.has(Number(r.category_id))) {
+      const e = new Error('Ese canal de venta no es de esta sucursal.'); e.status = 400; throw e;
+    }
+  }
+  db.exec('BEGIN');
+  try {
+    for (const r of rows || []) {
+      if (!r || !r.channel || !r.payment_method) continue;
+      if (r.category_id) db.prepare(`INSERT INTO pd_payment_map (location_id, channel, payment_method, category_id) VALUES (?,?,?,?)
+          ON CONFLICT (location_id, channel, payment_method) DO UPDATE SET category_id = excluded.category_id, updated_at = datetime('now')`)
+        .run(locationId, String(r.channel), String(r.payment_method), Number(r.category_id));
+      else db.prepare('DELETE FROM pd_payment_map WHERE location_id = ? AND channel = ? AND payment_method = ?')
+        .run(locationId, String(r.channel), String(r.payment_method));
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return paymentMethods(locationId);
 }
 
 // Rebuild one day's revenue entry from all COMPLETE orders in the ledger.
@@ -240,8 +308,11 @@ function rebuildDay(locationId, date) {
 
   const items = {}, accounts = {};
   const unmapped = {};
+  const activeCats = new Set(db.prepare('SELECT id FROM revenue_categories WHERE location_id = ? AND active = 1').all(locationId).map(c => c.id));
   for (const o of orders) {
-    const catId = categoryFor(o.channel, o.payment_method);
+    // The channel the order took when it arrived (owner's mapping) wins;
+    // orders from before any mapping keep the built-in rules.
+    const catId = (o.category_id && activeCats.has(o.category_id)) ? o.category_id : categoryFor(o.channel, o.payment_method);
     if (catId) items[catId] = (items[catId] || 0) + o.amount;
     else unmapped[o.channel || '?'] = (unmapped[o.channel || '?'] || 0) + o.amount;
     const accId = accountFor(o.channel, o.payment_method, catId);
@@ -397,7 +468,8 @@ async function backfillRange(locationId, startIso, endIso) {
     upsertOrder(locationId, { ...o, storeId }, 'backfill');
     feedInsert(locationId, o, raw);
     if (o.status === 'COMPLETE') {
-      const catId = categoryFor(o.channel, o.paymentMethod);
+      const stored = db.prepare('SELECT category_id FROM pd_orders WHERE order_id = ?').get(o.orderId);
+      const catId = (stored && stored.category_id) || categoryFor(o.channel, o.paymentMethod);
       const key = catId
         ? `${o.channel}${o.paymentMethod ? ' · ' + o.paymentMethod : ''} → ${catNames[catId]}`
         : `⚠ UNCLASSIFIED: ${o.channel || '?'} · ${o.paymentMethod || 'no payment method'}`;
@@ -628,7 +700,7 @@ function repairOrderLocations({ dryRun = true } = {}) {
 
 module.exports = {
   looksLikePideDirecto, processWebhook, reconcileLocation, backfillRange,
-  startReconciler, statusFor, ratesView, applyRealRates, rebuildDay,
+  startReconciler, statusFor, ratesView, applyRealRates, rebuildDay, upsertOrder, paymentMethods, savePaymentMap,
   resolveLocation, unassignedOrders, claimStore, repairOrderLocations,
   backfillStoreIdsFromEvents, fetchMissingStoreIds
 };
