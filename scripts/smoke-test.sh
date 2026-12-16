@@ -194,6 +194,8 @@ DATA_DIR=/tmp/aldia-timeclock-tests node scripts/timeclock-tests.js >/tmp/timecl
 chk "timeclock tests" "PASS" "$(grep -q 'ALL TIMECLOCK TESTS PASSED' /tmp/timeclock-out.txt && echo PASS || echo FAIL)"
 DATA_DIR=/tmp/aldia-stock-tests node scripts/stock-tests.js >/tmp/stock-out.txt 2>&1 || FAIL=1
 chk "inventory stock tests" "PASS" "$(grep -q 'ALL STOCK TESTS PASSED' /tmp/stock-out.txt && echo PASS || echo FAIL)"
+DATA_DIR=/tmp/aldia-prep-tests node scripts/prep-tests.js >/tmp/prep-out.txt 2>&1 || FAIL=1
+chk "preparación tests" "PASS" "$(grep -q 'ALL PREP TESTS PASSED' /tmp/prep-out.txt && echo PASS || echo FAIL)"
 
 echo "== order routing regression =="
 node scripts/routing-tests.js >/tmp/routing-out.txt 2>&1 || FAIL=1

@@ -12,6 +12,7 @@ require('./routes/external').publicRoutes(r); // kitchen feed (own read-only tok
 require('./routes/gerente').publicRoutes(r);  // shared tablet: device cookie + gerente PIN
 require('./routes/inventario').publicRoutes(r); // gerente purchase capture: personal phone link + PIN
 require('./routes/timeclock').publicRoutes(r);  // checador kiosk (tablet cookie + employee PIN) and gerente view
+require('./routes/prep').publicRoutes(r);       // preparación: gerente marks items listo on the tablet
 
 r.use(requireAuth);               // everything below needs a session
 
@@ -30,6 +31,7 @@ require('./routes/logs')(r);      // revenue, day costs, recurring, one-offs, im
 require('./routes/money')(r);     // accounts view, transfers, balance corrections
 require('./routes/team')(r);      // roster + weekly schedule
 require('./routes/timeclock').staffRoutes(r); // checador: employee PINs, day view, corrections, report
+require('./routes/prep').staffRoutes(r);      // preparación: status page, history, cutoffs, item list
 require('./routes/analytics')(r); // dashboard, forecast, insights, goals, compare
 
 module.exports = r;

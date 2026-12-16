@@ -1,0 +1,148 @@
+// Preparación: the list from the menu, marks from the tablet (PIN, offline,
+// no duplicates, undo kept in history), cutoffs → late, owner status page and
+// history, per-sucursal isolation, money untouched.
+// Run: node scripts/prep-tests.js   (boots the real server on a temp db)
+process.env.DATA_DIR = process.env.DATA_DIR || '/tmp/aldia-prep-tests';
+process.env.PORT = process.env.PORT || '4621';
+delete process.env.SETUP_CODE;
+require('node:fs').rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+const { db } = require('../src/db');
+require('../server.js');
+const calc = require('../src/calc');
+const prep = require('../src/prep/core');
+const { todayStr, addDays } = require('../src/lib/dates');
+const B = `http://127.0.0.1:${process.env.PORT}/api`;
+
+let failures = 0;
+function chk(label, expected, actual) {
+  const ok = JSON.stringify(expected) === JSON.stringify(actual);
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'}: ${label}${ok ? '' : `  (expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)})`}`);
+  if (!ok) failures++;
+}
+function client() {
+  const jar = {};
+  return async (method, path, body, headers = {}) => {
+    const res = await fetch(B + path, { method,
+      headers: { 'Content-Type': 'application/json', Cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '), ...headers },
+      body: body ? JSON.stringify(body) : undefined });
+    for (const c of res.headers.getSetCookie()) {
+      const [kv] = c.split(';'); const i = kv.indexOf('=');
+      if (kv.slice(i + 1)) jar[kv.slice(0, i)] = kv.slice(i + 1); else delete jar[kv.slice(0, i)];
+    }
+    let json = null; try { json = await res.json(); } catch { /* empty */ }
+    return { status: res.status, json };
+  };
+}
+const q1 = (sql, ...a) => db.prepare(sql).get(...a);
+
+(async () => {
+  await new Promise(r => setTimeout(r, 400));
+  const owner = client();
+  await owner('POST', '/setup', { name: 'Diego', email: 'd@t.mx', password: 'password123', locationName: 'Bugo MTY' });
+  await owner('POST', '/locations', { name: 'Bugo TRC' });
+  const [MTY, TRC] = db.prepare('SELECT id FROM locations ORDER BY id').all().map(r => r.id);
+  await owner('POST', '/gerente-admin/gerentes', { name: 'Ana', pin: '1234', location_ids: [MTY] });
+  await owner('POST', '/gerente-admin/gerentes', { name: 'Caro', pin: '5678', location_ids: [TRC] });
+  const sumBefore = JSON.stringify(calc.summary(MTY, addDays(todayStr(), -7), todayStr()));
+  const costsBefore = q1('SELECT COUNT(*) c FROM oneoff_costs').c;
+
+  console.log('== the list, from the menu ==');
+  const all = prep.items();
+  const by = g => all.filter(i => i.grupo === g).map(i => i.nombre);
+  chk('36 items', 36, all.length);
+  chk('groups in order', ['Tortillas', 'Bases', 'Proteínas', 'Toppings', 'Salsas', 'Bebidas'], [...new Set(all.map(i => i.grupo))]);
+  chk('tortillas', ['Tortilla Harina', 'Tortilla Integral', 'Tortilla Chipotle'], by('Tortillas'));
+  chk('bases', ['Frijol Negro', 'Arroz Límon', 'Fideo Seco', 'Lechuga'], by('Bases'));
+  chk('proteínas', ['Pollo güero', 'Champiyaki', 'Carne Asada'], by('Proteínas'));
+  chk('18 toppings', 18, by('Toppings').length);
+  chk('6 salsas', 6, by('Salsas').length);
+  chk('bebidas: no Coca / Agua', ['Lemon go', 'Tea go'], by('Bebidas'));
+  chk('seeding again adds nothing', 0, prep.seedIfEmpty());
+
+  console.log('== tablet: needs the PIN ==');
+  const tab = client();
+  await tab('POST', '/login', { email: 'd@t.mx', password: 'password123' });
+  await tab('POST', '/gerente-admin/tablets/register', { location_id: MTY, name: 'Cocina' });
+  await tab('POST', '/logout');
+  chk('no PIN, no board', 401, (await tab('GET', '/g/prep')).status);
+  const G = { 'X-Gerente': (await tab('POST', '/g/pin', { pin: '1234' })).json.token };
+  let r = await tab('GET', '/g/prep', null, G);
+  chk('board: 0 of 36', [36, 0], [r.json.total, r.json.listos]);
+  chk('default cutoff 12:00', '12:00', r.json.items[0].limite);
+  const pollo = all.find(i => i.nombre === 'Pollo güero').id, frijol = all.find(i => i.nombre === 'Frijol Negro').id,
+    crema = all.find(i => i.nombre === 'Crema').id;
+
+  console.log('== marking ==');
+  const now = new Date().toISOString();
+  const date = prep.businessDate();
+  r = await tab('POST', '/g/prep/marks', { device_now: now, marks: [
+    { client_uid: 'a1', item_id: pollo, done: true, date, device_ts: now },
+    { client_uid: 'a2', item_id: frijol, done: true, date, device_ts: now }] }, G);
+  chk('2 saved', [2, 0, 2], [r.json.saved, r.json.duplicates, r.json.board.listos]);
+  const p = r.json.board.items.find(i => i.id === pollo);
+  chk('who + when on the board', ['Ana', true], [p.quien, !!p.at]);
+  r = await tab('POST', '/g/prep/marks', { device_now: now, marks: [{ client_uid: 'a1', item_id: pollo, done: true, date, device_ts: now }] }, G);
+  chk('same tap uploaded twice = one row', [0, 1, 2], [r.json.saved, r.json.duplicates, q1('SELECT COUNT(*) c FROM prep_marks').c]);
+  r = await tab('POST', '/g/prep/marks', { device_now: new Date().toISOString(), marks: [{ client_uid: 'a3', item_id: frijol, done: false, date, device_ts: new Date().toISOString() }] }, G);
+  chk('undo → not done, but kept in history', [1, 3], [r.json.board.listos, q1('SELECT COUNT(*) c FROM prep_marks').c]);
+  // offline: tapped 40 min ago on a tablet whose clock runs 10 min fast
+  const fast = 10 * 60e3, tapped = Date.now() - 40 * 60e3;
+  await tab('POST', '/g/prep/marks', { device_now: new Date(Date.now() + fast).toISOString(),
+    marks: [{ client_uid: 'a4', item_id: crema, done: true, date, device_ts: new Date(tapped + fast).toISOString() }] }, G);
+  const row = q1(`SELECT marked_at, offline FROM prep_marks WHERE client_uid = 'a4'`);
+  chk('offline tap keeps its real time (clock drift corrected)', [1, true],
+    [row.offline, Math.abs(Date.parse(row.marked_at.replace(' ', 'T') + 'Z') - tapped) < 5000]);
+  chk('a future date is ignored', 0, (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'f', item_id: pollo, done: true, date: addDays(date, 2) }] }, G)).json.saved);
+  chk('a 3-day-old date is ignored', 0, (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'g', item_id: pollo, done: true, date: addDays(date, -3) }] }, G)).json.saved);
+
+  console.log('== cutoffs → late ==');
+  chk('bad time refused', 400, (await owner('PUT', '/prep/cutoffs', { location_id: MTY, grupos: { Bases: '25:00' } })).status);
+  chk('before 5 am refused', 400, (await owner('PUT', '/prep/cutoffs', { location_id: MTY, grupos: { Bases: '04:30' } })).status);
+  chk('other sucursal\'s owner check', 403, (await owner('PUT', '/prep/cutoffs', { location_id: 999, grupos: { Bases: '10:00' } })).status);
+  // Bases already due (05:00), Salsas none, everything else 23:59, Crema own time 05:00 but it's done
+  const rest = Object.fromEntries(prep.GRUPOS.map(g => [g, '23:59']));
+  r = await owner('PUT', '/prep/cutoffs', { location_id: MTY, grupos: { ...rest, Bases: '05:00', Salsas: null }, items: { [pollo]: '05:00', [crema]: '05:00' } });
+  chk('saved', [200, '05:00', null, '05:00'], [r.status, r.json.grupos.Bases, r.json.grupos.Salsas, r.json.items[pollo]]);
+  const late = (await tab('GET', '/g/prep', null, G)).json;
+  const lateNames = late.items.filter(i => i.tarde).map(i => i.nombre);
+  const pastFive = Date.now() >= prep.cutoffMs(date, '05:00');
+  chk('all 4 Bases are late (Frijol was undone); done Pollo/Crema are not', pastFive ? ['Frijol Negro', 'Arroz Límon', 'Fideo Seco', 'Lechuga'] : [], lateNames);
+  chk('no cutoff → never late', false, late.items.filter(i => i.grupo === 'Salsas').some(i => i.tarde));
+  chk('TRC keeps its own defaults', '12:00', prep.cutoffs(TRC).grupos.Bases);
+
+  console.log('== owner: status page, history ==');
+  r = await owner('GET', '/prep/status?location=all');
+  const mty = r.json.sucursales.find(s => s.id === MTY), trc = r.json.sucursales.find(s => s.id === TRC);
+  chk('both sucursales', [2, 2, 0], [r.json.sucursales.length, mty.listos, trc.listos]);
+  chk('late count matches the tablet', late.atrasados, mty.atrasados);
+  r = await owner('GET', `/prep/history?location=${MTY}`);
+  chk('history: every tap, newest first, with who', [4, 'Ana'], [r.json.rows.length, r.json.rows[0].quien]);
+  chk('undo is in it', 1, r.json.rows.filter(x => !x.done).length);
+  chk('filter by group', 1, (await owner('GET', `/prep/history?location=${MTY}&grupo=Bases`)).json.rows.filter(x => x.done).length);
+  chk('TRC history empty', 0, (await owner('GET', `/prep/history?location=${TRC}`)).json.rows.length);
+
+  console.log('== TRC tablet only sees TRC ==');
+  const tab2 = client();
+  await tab2('POST', '/login', { email: 'd@t.mx', password: 'password123' });
+  await tab2('POST', '/gerente-admin/tablets/register', { location_id: TRC, name: 'TRC' });
+  await tab2('POST', '/logout');
+  chk('Ana\'s PIN doesn\'t work at TRC', 401, (await tab2('POST', '/g/pin', { pin: '1234' })).status);
+  const G2 = { 'X-Gerente': (await tab2('POST', '/g/pin', { pin: '5678' })).json.token };
+  chk('TRC board fresh', 0, (await tab2('GET', '/g/prep', null, G2)).json.listos);
+
+  console.log('== list edits ==');
+  r = await owner('POST', '/prep/items', { nombre: 'Salsa verde', grupo: 'Salsas' });
+  chk('add', [200, 'Salsas'], [r.status, r.json.grupo]);
+  chk('bad group refused', 400, (await owner('POST', '/prep/items', { nombre: 'X', grupo: 'Postres' })).status);
+  await owner('PUT', `/prep/items/${r.json.id}`, { activo: false });
+  chk('hidden items leave the board', 36, (await tab('GET', '/g/prep', null, G)).json.total);
+
+  console.log('== money and home untouched ==');
+  chk('no cost rows', costsBefore, q1('SELECT COUNT(*) c FROM oneoff_costs').c);
+  chk('calc.summary identical', sumBefore, JSON.stringify(calc.summary(MTY, addDays(todayStr(), -7), todayStr())));
+  const dash = await owner('GET', `/dashboard?location=${MTY}`);
+  chk('home dashboard carries nothing about prep', false, /prep|tarde|Preparaci/i.test(JSON.stringify(dash.json)));
+
+  console.log(failures ? `\n${failures} PREP TEST(S) FAILED` : '\nALL PREP TESTS PASSED');
+  process.exit(failures ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

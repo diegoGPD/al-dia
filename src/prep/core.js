@@ -1,0 +1,172 @@
+// Preparación: what has to be ready before service, marked on the tablet.
+//
+//   prep_items    the list (from the PideDirecto menu's option groups,
+//                 seeded once from data-seed/prep-items.json; editable)
+//   prep_cutoffs  per sucursal: a time per group, optionally per item
+//   prep_marks    one row per tap (listo / quitado), never edited
+//
+// Operational only: nothing here reads or writes money.
+'use strict';
+const { db } = require('../db');
+const { addDays, badDate } = require('../lib/dates');
+const { businessDate } = require('../gerente/checklists');
+
+const GRUPOS = ['Tortillas', 'Bases', 'Proteínas', 'Toppings', 'Salsas', 'Bebidas'];
+const DEFAULT_CUTOFF = '12:00';
+const TZ_OFFSET_H = Number(process.env.TZ_OFFSET_HOURS ?? -6);
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const fail = (msg, status = 400) => Object.assign(new Error(msg), { status, expose: true });
+const toSql = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+const sqlMs = s => Date.parse(String(s).replace(' ', 'T') + 'Z');
+
+function tx(fn) {
+  db.exec('BEGIN');
+  try { const out = fn(); db.exec('COMMIT'); return out; }
+  catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+// First boot only: the list from the menu.
+function seedIfEmpty() {
+  if (db.prepare('SELECT COUNT(*) c FROM prep_items').get().c) return 0;
+  const seed = require('../../data-seed/prep-items.json');
+  let n = 0;
+  tx(() => {
+    for (const g of GRUPOS) for (const [i, nombre] of (seed.grupos[g] || []).entries()) {
+      db.prepare('INSERT INTO prep_items (nombre, grupo, orden, fuente) VALUES (?, ?, ?, ?)').run(nombre, g, i, 'pidedirecto');
+      n++;
+    }
+  });
+  return n;
+}
+
+const items = ({ all = false } = {}) => db.prepare(
+  `SELECT id, nombre, grupo, orden, activo FROM prep_items ${all ? '' : 'WHERE activo = 1'}`).all()
+  .sort((a, b) => GRUPOS.indexOf(a.grupo) - GRUPOS.indexOf(b.grupo) || a.orden - b.orden || a.id - b.id);
+
+// ---------------------------------------------------------------- cutoffs --
+function cutoffs(locationId) {
+  const rows = db.prepare('SELECT grupo, item_id, cutoff FROM prep_cutoffs WHERE location_id = ?').all(locationId);
+  const grupos = Object.fromEntries(GRUPOS.map(g => [g, DEFAULT_CUTOFF]));
+  const porItem = {};
+  for (const r of rows) {
+    if (r.item_id) porItem[r.item_id] = r.cutoff;
+    else grupos[r.grupo] = r.cutoff;
+  }
+  return { grupos, items: porItem };
+}
+// body: { grupos: {Bases: '11:30' | null}, items: {id: '10:00' | '' (= use group)} }
+function saveCutoffs(locationId, body) {
+  const clean = v => {
+    if (v === null || v === undefined || v === '' || v === 'sin') return null;
+    if (!HHMM.test(String(v))) throw fail(`Hora inválida: ${v}`);
+    if (String(v) < '05:00') throw fail('La hora límite debe ser después de las 5:00 am (el día de trabajo empieza a las 5).');
+    return String(v);
+  };
+  tx(() => {
+    for (const [g, v] of Object.entries(body.grupos || {})) {
+      if (!GRUPOS.includes(g)) throw fail(`Grupo inválido: ${g}`);
+      db.prepare(`INSERT INTO prep_cutoffs (location_id, grupo, item_id, cutoff) VALUES (?, ?, 0, ?)
+        ON CONFLICT (location_id, grupo, item_id) DO UPDATE SET cutoff = excluded.cutoff`).run(locationId, g, clean(v));
+    }
+    for (const [id, v] of Object.entries(body.items || {})) {
+      const it = db.prepare('SELECT id, grupo FROM prep_items WHERE id = ?').get(Number(id));
+      if (!it) throw fail('Producto no encontrado', 404);
+      if (v === '' || v === undefined) db.prepare('DELETE FROM prep_cutoffs WHERE location_id = ? AND item_id = ?').run(locationId, it.id);
+      else db.prepare(`INSERT INTO prep_cutoffs (location_id, grupo, item_id, cutoff) VALUES (?, ?, ?, ?)
+        ON CONFLICT (location_id, grupo, item_id) DO UPDATE SET cutoff = excluded.cutoff`).run(locationId, it.grupo, it.id, clean(v));
+    }
+  });
+  return cutoffs(locationId);
+}
+// 'HH:MM' on a business date (local) → epoch ms
+const cutoffMs = (date, hhmm) => Date.parse(`${date}T${hhmm}:00Z`) - TZ_OFFSET_H * 3600e3;
+
+// ------------------------------------------------------------------ state --
+// The day's board: each item with its latest mark, and whether it's late.
+function board(locationId, date = businessDate(), nowMs = Date.now()) {
+  const last = {};
+  for (const m of db.prepare(
+    `SELECT m.item_id, m.done, m.marked_at, m.offline, g.name gerente FROM prep_marks m LEFT JOIN gerentes g ON g.id = m.gerente_id
+      WHERE m.location_id = ? AND m.business_date = ? ORDER BY m.marked_at, m.id`).all(locationId, date)) last[m.item_id] = m;
+  const cut = cutoffs(locationId);
+  const today = date === businessDate(nowMs);
+  const list = items().map(it => {
+    const m = last[it.id];
+    const limite = it.id in cut.items ? cut.items[it.id] : cut.grupos[it.grupo];
+    const done = !!(m && m.done);
+    const tarde = !done && !!limite && (date < businessDate(nowMs) || (today && nowMs >= cutoffMs(date, limite)));
+    return { id: it.id, nombre: it.nombre, grupo: it.grupo, limite, done, tarde,
+      at: done ? m.marked_at : null, quien: done ? (m.gerente || '—') : null };
+  });
+  const tarde = list.filter(i => i.tarde);
+  return { date, today, total: list.length, listos: list.filter(i => i.done).length,
+    atrasados: tarde.length, items: list, grupos: GRUPOS.filter(g => list.some(i => i.grupo === g)) };
+}
+
+// ------------------------------------------------------------------ marks --
+// marks: [{ client_uid, item_id, done, date, device_ts }]; device_now lets an
+// offline tap keep its real time (the tablet clock is corrected by its drift).
+function saveMarks(locationId, who, marks, deviceNow) {
+  if (!Array.isArray(marks) || !marks.length) return { saved: 0, duplicates: 0 };
+  if (marks.length > 500) throw fail('Demasiadas marcas en un envío');
+  const now = Date.now(), today = businessDate(now);
+  const drift = Number.isFinite(Date.parse(deviceNow || '')) ? Date.parse(deviceNow) - now : 0;
+  let saved = 0, duplicates = 0;
+  tx(() => {
+    for (const m of marks) {
+      const uid = String(m.client_uid || '').slice(0, 80) || null;
+      if (uid && db.prepare('SELECT 1 x FROM prep_marks WHERE client_uid = ?').get(uid)) { duplicates++; continue; }
+      const it = db.prepare('SELECT id FROM prep_items WHERE id = ?').get(Number(m.item_id));
+      if (!it) continue;                                          // item removed meanwhile: nothing to mark
+      const date = badDate(m.date) ? today : m.date;
+      if (date > today || date < addDays(today, -1)) continue;     // only today, or yesterday's late upload
+      let at = now; let offline = 0;
+      const dts = Date.parse(m.device_ts || '');
+      if (Number.isFinite(dts)) {
+        at = Math.min(now, dts - drift);
+        if (now - at > 2 * 60e3) offline = 1;
+        if (now - at > 2 * 864e5) at = now;
+      }
+      db.prepare(`INSERT INTO prep_marks (location_id, item_id, business_date, done, gerente_id, tablet_id, client_uid, marked_at, device_ts, offline)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(locationId, it.id, date, m.done ? 1 : 0, who.gerenteId || null, who.tabletId || null,
+        uid, toSql(at), m.device_ts ? String(m.device_ts).slice(0, 40) : null, offline);
+      saved++;
+    }
+  });
+  return { saved, duplicates };
+}
+
+function history({ locationIds, from, to, itemId = null, grupo = null, limit = 2000 }) {
+  if (!locationIds.length) return [];
+  const args = [...locationIds, from, to];
+  let extra = '';
+  if (itemId) { extra += ' AND m.item_id = ?'; args.push(itemId); }
+  if (grupo) { extra += ' AND i.grupo = ?'; args.push(grupo); }
+  return db.prepare(
+    `SELECT m.id, m.business_date, m.marked_at, m.done, m.offline, i.nombre item, i.grupo, l.name sucursal, m.location_id,
+            COALESCE(g.name, '—') quien
+       FROM prep_marks m JOIN prep_items i ON i.id = m.item_id JOIN locations l ON l.id = m.location_id
+       LEFT JOIN gerentes g ON g.id = m.gerente_id
+      WHERE m.location_id IN (${locationIds.map(() => '?').join(',')}) AND m.business_date BETWEEN ? AND ? ${extra}
+      ORDER BY m.marked_at DESC, m.id DESC LIMIT ${Number(limit) || 2000}`).all(...args);
+}
+
+// ------------------------------------------------------------------ items --
+function saveItem(id, b) {
+  const nombre = b.nombre !== undefined ? String(b.nombre).trim().replace(/\s+/g, ' ').slice(0, 60) : undefined;
+  if (nombre !== undefined && !nombre) throw fail('Falta el nombre');
+  const grupo = b.grupo;
+  if (grupo !== undefined && !GRUPOS.includes(grupo)) throw fail('Grupo inválido');
+  if (!id) {
+    if (!nombre || !grupo) throw fail('Nombre y grupo son obligatorios');
+    const orden = db.prepare('SELECT COALESCE(MAX(orden), -1) + 1 o FROM prep_items WHERE grupo = ?').get(grupo).o;
+    return db.prepare("INSERT INTO prep_items (nombre, grupo, orden, fuente) VALUES (?, ?, ?, 'manual') RETURNING *").get(nombre, grupo, orden);
+  }
+  const cur = db.prepare('SELECT * FROM prep_items WHERE id = ?').get(Number(id));
+  if (!cur) throw fail('No encontrado', 404);
+  db.prepare('UPDATE prep_items SET nombre = ?, grupo = ?, activo = ? WHERE id = ?').run(
+    nombre ?? cur.nombre, grupo ?? cur.grupo, b.activo === undefined ? cur.activo : (b.activo ? 1 : 0), cur.id);
+  return db.prepare('SELECT * FROM prep_items WHERE id = ?').get(cur.id);
+}
+
+module.exports = { GRUPOS, DEFAULT_CUTOFF, seedIfEmpty, items, cutoffs, saveCutoffs, cutoffMs, board, saveMarks, history, saveItem, businessDate, sqlMs };

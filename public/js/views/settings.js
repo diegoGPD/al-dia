@@ -21,6 +21,11 @@
         <p class="hint">Catálogo de insumos, compras, precios por kg/litro/pieza, alertas y accesos de gerentes desde su teléfono.</p>
         <a class="btn primary" href="#/inventario">Abrir Inventario</a>
       </div>`);
+      parts.push(`<div class="card">
+        <div class="card-title">Preparación</div>
+        <p class="hint">Lo que cada sucursal marca como listo en la tablet: quién y a qué hora, lo que va tarde, y las horas límite.</p>
+        <a class="btn primary" href="#/prep">Abrir Preparación</a>
+      </div>`);
       const cats = await api(`/categories?${qLoc()}`);
       parts.push(categoriesSection(cats));
       parts.push(await loyaltySection());

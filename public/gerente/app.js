@@ -1,6 +1,7 @@
 /* Vista de Gerente — shared tablet. Plain JS, no libraries, one file.
    The gerente can scan loyalty cards, log an expense, run the apertura /
-   cierre checklist, see the checador, and count inventory (→ what to buy).
+   cierre checklist, see the checador, count inventory (→ what to buy) and
+   mark the day's prep (bases, proteínas, toppings, salsas…) as listo.
 
    Checklist progress is written to the tablet on EVERY tap and sent to the
    server in the background, so a refresh, a dead battery or a wifi drop never
@@ -202,11 +203,12 @@
   // ---- home ---------------------------------------------------------------
   VIEWS.home = () => {
     const pend = pendingOps();
-    return `<div class="home">
+    return `${prepHomeAlert()}<div class="home">
       <button class="b1" data-act="goScan"><span class="ico">📷</span>Escanear tarjeta</button>
       <button class="b2" data-act="goExpense"><span class="ico">💵</span>Agregar gasto</button>
       <button class="b3" data-act="goChecklists"><span class="ico">✅</span>Apertura / Cierre</button>
       <button class="b4" data-act="goChecador"><span class="ico">🕘</span>Checador<small>Entradas y salidas del equipo</small></button>
+      <button class="b6" data-act="goPrep"><span class="ico">🥣</span>Preparación<small>${esc(prepHomeLine())}</small></button>
       <button class="b5" data-act="goInventario"><span class="ico">📦</span>Inventario<small>${esc(invHomeLine())}</small></button>
     </div>
     ${pend ? `<p class="sync pending" style="margin-top:14px">${pend} marcas del checklist guardadas en la tablet, pendientes de enviar. Se envían solas al volver el wifi.</p>` : ''}`;
@@ -449,6 +451,140 @@
       try { document.execCommand('copy'); toast('Lista copiada.'); } catch { toast('No se pudo copiar.', true); }
       ta.remove();
     }
+  };
+
+  // ===================================================== 6. PREPARACIÓN =====
+  // One screen, one tap per item. Every tap is saved on the tablet first and
+  // sent in the background, so no wifi never loses a mark. An item not ready
+  // by its time turns red here (and on the home screen) — never on the
+  // owner's home page.
+  const PREP_BOARD = 'g.prep.board', PREP_OUT = 'g.prep.out';
+  let prepArm = null, prepArmTimer = null;            // the item waiting for the 2nd tap to undo
+  const prepQueue = () => LS.get(PREP_OUT, []) || [];
+  const cutoffAt = (date, hhmm) => Date.parse(`${date}T${hhmm}:00Z`) - TZ_OFFSET_H * 3600e3;
+  const hhmmOf = sql => sql ? new Date(sql.replace(' ', 'T') + 'Z').toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : '';
+
+  // The server's board for today + the taps not yet sent.
+  function prepView() {
+    const b = LS.get(PREP_BOARD);
+    if (!b) return null;
+    const today = businessDate();
+    const fresh = b.date === today;
+    const local = {};
+    for (const op of prepQueue()) if (op.date === today) local[op.item_id] = op;
+    const now = Date.now();
+    const items = b.items.map(it => {
+      const op = local[it.id];
+      const done = op ? op.done : (fresh && it.done);
+      const at = op ? (op.done ? new Date(op.device_ts).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : null) : (done ? hhmmOf(it.at) : null);
+      const quien = op ? (op.done ? op.name : null) : (done ? it.quien : null);
+      const tarde = !done && !!it.limite && now >= cutoffAt(today, it.limite);
+      return { ...it, done, at, quien, tarde, pending: !!op };
+    });
+    return { items, grupos: b.grupos, listos: items.filter(i => i.done).length, total: items.length, tarde: items.filter(i => i.tarde) };
+  }
+
+  async function prepLoad() {
+    try { const d = await api('GET', '/g/prep'); LS.set(PREP_BOARD, d); return true; }
+    catch (e) { if (!e.offline) toast(e.message, true); return false; }
+  }
+
+  let prepSyncing = null;
+  function prepSync() {
+    if (prepSyncing) return prepSyncing;
+    prepSyncing = (async () => {
+      const q = prepQueue();
+      if (!q.length) return;
+      const tokens = [...new Set(q.map(o => o.token))];
+      for (const token of tokens) {
+        const batch = q.filter(o => o.token === token);
+        const body = { device_now: new Date().toISOString(),
+          marks: batch.map(({ client_uid, item_id, done, date, device_ts }) => ({ client_uid, item_id, done, date, device_ts })) };
+        let r;
+        try { r = await api('POST', '/g/prep/marks', body, token); }
+        catch (e) {
+          if (e.offline) return;
+          if (e.status === 401 && S.session && token !== S.session.token) {
+            try { r = await api('POST', '/g/prep/marks', body, S.session.token); } catch { continue; }
+          } else continue;
+        }
+        const sent = new Set(batch.map(o => o.client_uid));
+        LS.set(PREP_OUT, prepQueue().filter(o => !sent.has(o.client_uid)));
+        if (r && r.board) LS.set(PREP_BOARD, r.board);
+      }
+      if (S.view === 'prep' || S.view === 'home') render();
+    })().finally(() => { prepSyncing = null; });
+    return prepSyncing;
+  }
+  setInterval(() => { if (prepQueue().length && S.online) prepSync(); }, 15e3);
+  window.addEventListener('online', () => prepSync());
+  // Lateness changes with the clock: refresh the board and redraw every minute.
+  setInterval(() => {
+    if (!S.session || (S.view !== 'prep' && S.view !== 'home')) return;
+    if (S.view === 'prep' && prepArm) return;            // don't redraw under a pending "¿quitar?"
+    (S.online ? prepLoad() : Promise.resolve()).then(() => { if ((S.view === 'prep' && !prepArm) || S.view === 'home') render(); });
+  }, 60e3);
+
+  function prepHomeAlert() {
+    const v = prepView();
+    if (!v || !v.tarde.length) return '';
+    const names = v.tarde.slice(0, 4).map(i => esc(i.nombre)).join(', ') + (v.tarde.length > 4 ? ` y ${v.tarde.length - 4} más` : '');
+    return `<button class="prep-alert" data-act="goPrep">⚠️ Ya pasó la hora y falta preparar: <b>${names}</b><span>Toca aquí</span></button>`;
+  }
+  function prepHomeLine() {
+    const v = prepView();
+    if (!v) return 'Marca lo que ya está listo';
+    return `${v.listos} de ${v.total} listos`;
+  }
+
+  VIEWS.prep = () => {
+    const v = prepView();
+    if (!v) return backBtn() + `<div class="card"><div class="big-note">${S.online ? 'Cargando…' : 'Sin conexión. Abre Preparación una vez con internet.'}</div></div>`;
+    const allDone = v.listos === v.total;
+    const tile = i => {
+      const armed = prepArm === i.id;
+      const cls = armed ? 'armed' : i.done ? 'done' : i.tarde ? 'late' : '';
+      const sub = armed ? '¿Quitar? Toca otra vez'
+        : i.done ? `✓ LISTO${i.at ? ' · ' + esc(i.at) : ''}${i.quien ? ' · ' + esc(i.quien) : ''}`
+        : i.tarde ? `⚠️ Tarde (${esc(i.limite)})` : 'Toca cuando esté listo';
+      return `<button class="prep-tile ${cls}" data-act="prepTap" data-id="${i.id}"><b>${esc(i.nombre)}</b><span>${sub}</span></button>`;
+    };
+    return `${backBtn()}
+      <div class="prep-head ${allDone ? 'ok' : v.tarde.length ? 'bad' : ''}">
+        <div class="prep-count">${v.listos} <small>de</small> ${v.total} <small>listos</small></div>
+        <div>${allDone ? '¡Todo listo! 🎉' : v.tarde.length ? `⚠️ ${v.tarde.length} ya ${v.tarde.length === 1 ? 'va' : 'van'} tarde` : 'Toca cada cosa cuando esté lista'}</div>
+      </div>
+      ${v.grupos.map(g => `<div class="prep-group"><h3>${esc(g)}</h3>
+        <div class="prep-grid">${v.items.filter(i => i.grupo === g).map(tile).join('')}</div></div>`).join('')}
+      ${prepQueue().length ? `<p class="sync pending">${prepQueue().length} marca${prepQueue().length === 1 ? '' : 's'} guardada${prepQueue().length === 1 ? '' : 's'} en la tablet; se envían solas.</p>` : ''}`;
+  };
+  AFTER.prep = () => {
+    if (!LS.get(PREP_BOARD) && S.online && !S.p.loading) { S.p.loading = true; prepLoad().then(() => { if (S.view === 'prep') render(); }); }
+  };
+  // Home shows the late items too: fetch the board when home opens (at most every 30 s).
+  let prepLoadedAt = 0;
+  AFTER.home = () => {
+    if (!S.online || Date.now() - prepLoadedAt < 30e3) return;
+    prepLoadedAt = Date.now();
+    prepLoad().then(ok => { if (ok && S.view === 'home') render(); });
+  };
+  ACT.goPrep = () => { go('prep', { loading: true }); if (S.online) prepLoad().then(ok => { if (ok && S.view === 'prep' && !prepArm) render(); }); };
+  ACT.prepTap = el => {
+    const id = Number(el.dataset.id);
+    const v = prepView(); if (!v) return;
+    const it = v.items.find(i => i.id === id); if (!it) return;
+    if (it.done && prepArm !== id) {                       // 1st tap on a done item: ask (no dialog)
+      prepArm = id; clearTimeout(prepArmTimer);
+      prepArmTimer = setTimeout(() => { prepArm = null; if (S.view === 'prep') render(); }, 4000);
+      return render();
+    }
+    clearTimeout(prepArmTimer); prepArm = null;
+    const q = prepQueue();
+    q.push({ client_uid: uid(), item_id: id, done: !it.done, date: businessDate(), device_ts: new Date().toISOString(),
+      token: S.session.token, name: S.session.name });
+    LS.set(PREP_OUT, q);
+    render();
+    prepSync();
   };
 
   // =========================================================== 1. SCAN =====

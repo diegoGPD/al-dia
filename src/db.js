@@ -1060,4 +1060,41 @@ CREATE TABLE IF NOT EXISTS inventario_conteo_lineas (
 CREATE INDEX IF NOT EXISTS idx_conteo_lineas ON inventario_conteo_lineas(conteo_id);
 CREATE INDEX IF NOT EXISTS idx_conteo_lineas_insumo ON inventario_conteo_lineas(insumo_id);`);
 
+// ---- Preparación: tablet prep checklist (new tables only, operational) ----
+// Items come from the PideDirecto menu's option groups (see
+// data-seed/prep-items.json); marks are append-only, one row per tap.
+db.exec(`
+CREATE TABLE IF NOT EXISTS prep_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  grupo TEXT NOT NULL,
+  orden INTEGER NOT NULL DEFAULT 0,
+  activo INTEGER NOT NULL DEFAULT 1,
+  fuente TEXT,
+  creado_en TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS prep_cutoffs (
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  grupo TEXT NOT NULL,
+  item_id INTEGER NOT NULL DEFAULT 0,          -- 0 = the whole group
+  cutoff TEXT,                                 -- 'HH:MM' local; NULL = no alert
+  PRIMARY KEY (location_id, grupo, item_id)
+);
+CREATE TABLE IF NOT EXISTS prep_marks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES prep_items(id),
+  business_date TEXT NOT NULL,
+  done INTEGER NOT NULL CHECK (done IN (0, 1)),
+  gerente_id INTEGER REFERENCES gerentes(id),
+  tablet_id INTEGER REFERENCES tablets(id),
+  client_uid TEXT UNIQUE,
+  marked_at TEXT NOT NULL,
+  server_ts TEXT NOT NULL DEFAULT (datetime('now')),
+  device_ts TEXT,
+  offline INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_prep_marks_day ON prep_marks(location_id, business_date);
+CREATE INDEX IF NOT EXISTS idx_prep_marks_ts ON prep_marks(marked_at);`);
+
 module.exports = { db, DATA_DIR, createLocation };

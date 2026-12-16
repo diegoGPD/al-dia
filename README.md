@@ -164,6 +164,14 @@ Tests: `node scripts/inventario-tests.js`.
 - **Proveedor sugerido**: most-used supplier of the last 90 days (tie → most recent), this sucursal first, then the other, then older history; another one ≥10 % cheaper gets its own line. With no history: "sin proveedor conocido". Computed from compras on every request, never stored. Gerentes see names only, no prices; the owner sees last prices and an estimate.
 - Tables: `insumo_niveles`, `inventario_conteos`, `inventario_conteo_lineas`. Nothing here writes costs or touches `calc.summary()`. Tests: `scripts/stock-tests.js`.
 
+## Preparación (tablet)
+Operational checklist of what has to be ready before service — never touches money.
+- **List**: the PideDirecto menu's option groups (Tu BOGO / Tu BUGO: Tipo de Tortilla, Bases, Proteínas, Toppings, Salsas) plus the Bebidas category minus the sealed drinks (Coca Regular, Coca Zero, Agua) — 36 items, seeded once from `data-seed/prep-items.json`. Same list in every sucursal; editable in the admin page (rename, hide, add).
+- **Tablet** (Vista de Gerente → 🥣 Preparación): one screen, a big tile per item grouped by Tortillas / Bases / Proteínas / Toppings / Salsas / Bebidas. One tap = listo (green, with time and gerente). Tapping a green tile asks "¿Quitar?" — a second tap undoes it (no dialogs). Taps are saved on the tablet first and sent in the background (`client_uid`, never duplicated; offline taps keep their real time). The board resets each business day (5 am).
+- **Alerts**: each sucursal has a hora límite per group (default 12:00) and optionally per item. Anything not listo by then turns red on the tablet and a red banner shows on the tablet's home screen. The owner sees it on its own page (Settings → Preparación), **not** on the Home dashboard.
+- **History**: every tap (listo and quitado) with who, when, sucursal; filter by dates, sucursal and group.
+- Tables: `prep_items`, `prep_cutoffs`, `prep_marks` (new only). Tests: `scripts/prep-tests.js`.
+
 ## Which location an order belongs to
 Every PideDirecto order is filed by the **restaurant ID inside the order itself**, matched against the location's Restaurant ID in *Settings → POS webhook → PideDirecto*. Nothing else is ever used — not the webhook URL, not the location you happen to be viewing, not the order's name. PideDirecto allows a single webhook URL for all restaurants, so the URL says nothing about who sent the order.
 

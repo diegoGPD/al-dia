@@ -1,0 +1,13 @@
+{
+  "fuente": "Menú de PideDirecto (bugoybogo.com/altavista): grupos de opciones de Tu BOGO / Tu BUGO y la categoría Bebidas, 2026-12-15. Sin Coca Regular, Coca Zero ni Agua (se venden cerradas).",
+  "grupos": {
+    "Tortillas": ["Tortilla Harina", "Tortilla Integral", "Tortilla Chipotle"],
+    "Bases": ["Frijol Negro", "Arroz Límon", "Fideo Seco", "Lechuga"],
+    "Proteínas": ["Pollo güero", "Champiyaki", "Carne Asada"],
+    "Toppings": ["Cebolla Curtida", "Cebolla Prep.", "Tomate-panela", "Pico de gallo", "Elote Prep.", "Queso manchego",
+      "Brócoli", "Camote Chips", "Betabel", "Aceite de Oliva", "Parmesano", "Ajonjolí", "Pepitas", "Tocino Bites",
+      "Queso Fresco", "Edamames", "Guacamole", "Pimiento Asado"],
+    "Salsas": ["Spicy mayo", "Ceniza habanero", "Crema", "Bugo ranch", "Yogurth Cilantro", "Creamy Jalapeño"],
+    "Bebidas": ["Lemon go", "Tea go"]
+  }
+}
