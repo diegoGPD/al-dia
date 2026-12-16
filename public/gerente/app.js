@@ -537,7 +537,7 @@
           data-act="rvRate" data-k="${k}" data-n="${n}" style="--c:${color}">${face(n, color)}<span>${name}</span></button>`).join('')}</div></div>`).join('')}
       ${!all ? `<div class="rv-hint">Faltan ${ASPECTOS.filter(([k]) => !rv.scores[k]).length} por calificar</div>`
         : malo ? `<button class="rv-go bad" data-act="rvTrash">${trashImg(48)}<span>TIRAR</span></button>`
-        : `<button class="rv-go ok" data-act="rvOk"><svg viewBox="0 0 100 100" width="48" height="48" aria-hidden="true"><path d="M20 52 L42 74 L82 28" stroke="#fff" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>LISTO</span></button>`}
+        : `<button class="rv-go ok" data-act="rvOk"><svg viewBox="0 0 100 100" width="48" height="48" aria-hidden="true"><path d="M20 52 L42 74 L82 28" stroke="#fff" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>PROBADO, ESTÁ BIEN</span></button>`}
     </div>`;
   }
   function queueReview(it, extra) {
@@ -557,7 +557,7 @@
     const it = (prepView() || { items: [] }).items.find(i => i.id === S.p.review.item_id);
     if (!it) return;
     queueReview(it, { fraccion: Number(el.dataset.f) });
-    toast('Registrado como tirado. Prepara una tanda nueva.');
+    toast('Registrado como tirado. Prueba la tanda nueva cuando esté.');
   };
 
   async function prepLoad() {
@@ -605,12 +605,12 @@
     const v = prepView();
     if (!v || !v.tarde.length) return '';
     const names = v.tarde.slice(0, 4).map(i => esc(i.nombre)).join(', ') + (v.tarde.length > 4 ? ` y ${v.tarde.length - 4} más` : '');
-    return `<button class="prep-alert" data-act="goPrep">⚠️ Ya pasó la hora y falta preparar: <b>${names}</b><span>Toca aquí</span></button>`;
+    return `<button class="prep-alert" data-act="goPrep">⚠️ Ya pasó la hora y falta probar: <b>${names}</b><span>Toca aquí</span></button>`;
   }
   function prepHomeLine() {
     const v = prepView();
     if (!v) return 'Marca lo que ya está listo';
-    return `${v.listos} de ${v.total} listos`;
+    return `${v.listos} de ${v.total} probados`;
   }
 
   VIEWS.prep = () => {
@@ -626,15 +626,15 @@
       const armed = prepArm === i.id;
       const cls = armed ? 'armed' : i.done ? 'done' : i.tarde ? 'late' : i.tirado ? 'thrown' : '';
       const sub = armed ? '¿Quitar? Toca otra vez'
-        : i.done ? `✓ LISTO${i.at ? ' · ' + esc(i.at) : ''}${i.quien ? ' · ' + esc(i.quien) : ''}`
-        : i.tirado ? `Se tiró ${({ 0.25: '¼', 0.5: '½', 0.75: '¾', 1: 'todo' })[i.tirado.fraccion] || ''} · haz otra tanda${i.tarde ? ' · ⚠️ tarde' : ''}`
+        : i.done ? `✓ PROBADO${i.at ? ' · ' + esc(i.at) : ''}${i.quien ? ' · ' + esc(i.quien) : ''}`
+        : i.tirado ? `Se tiró ${({ 0.25: '¼', 0.5: '½', 0.75: '¾', 1: 'todo' })[i.tirado.fraccion] || ''} · prueba la nueva tanda${i.tarde ? ' · ⚠️ tarde' : ''}`
         : i.tarde ? `⚠️ Tarde (${esc(i.limite)})` : 'Toca para probar y calificar';
       return `<button class="prep-tile ${cls}" data-act="prepTap" data-id="${i.id}"><b>${esc(i.nombre)}</b><span>${sub}</span></button>`;
     };
     return `${backBtn()}
       <div class="prep-head ${allDone ? 'ok' : v.tarde.length ? 'bad' : ''}">
-        <div class="prep-count">${v.listos} <small>de</small> ${v.total} <small>listos</small></div>
-        <div>${allDone ? '¡Todo listo!' : v.tarde.length ? `⚠️ ${v.tarde.length} ya ${v.tarde.length === 1 ? 'va' : 'van'} tarde` : 'Toca cada cosa para probarla'}</div>
+        <div class="prep-count">${v.listos} <small>de</small> ${v.total} <small>probados</small></div>
+        <div>${allDone ? '¡Todo probado!' : v.tarde.length ? `⚠️ ${v.tarde.length} ya ${v.tarde.length === 1 ? 'va' : 'van'} tarde` : 'Toca cada cosa para probarla'}</div>
       </div>
       ${v.grupos.map(g => `<div class="prep-group"><h3>${esc(g)}</h3>
         <div class="prep-grid">${v.items.filter(i => i.grupo === g).map(tile).join('')}</div></div>`).join('')}

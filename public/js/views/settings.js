@@ -23,7 +23,7 @@
       </div>`);
       parts.push(`<div class="card">
         <div class="card-title">SOTA</div>
-        <p class="hint">Lo que cada sucursal marca como listo en la tablet: quién y a qué hora, lo que va tarde, y las horas límite.</p>
+        <p class="hint">Lo que cada sucursal prueba en la tablet (sabor, olfato, textura, apariencia): quién y a qué hora, lo que se tiró, lo que va tarde y las horas límite.</p>
         <a class="btn primary" href="#/prep">Abrir SOTA</a>
       </div>`);
       const cats = await api(`/categories?${qLoc()}`);

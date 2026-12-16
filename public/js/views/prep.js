@@ -38,14 +38,14 @@
       body = ajustesHtml(await api(`/prep/settings?location=${ui.setLoc}`));
     }
     return `<h2 class="page-title">SOTA</h2>
-      <p class="hint" style="margin-top:-6px">Lo que la sucursal marca como listo en la tablet (Vista de Gerente → SOTA). Las alertas se ven aquí y en la tablet, no en Home.</p>${tabs}${body}`;
+      <p class="hint" style="margin-top:-6px">Lo que la sucursal prueba y califica en la tablet (Vista de Gerente → SOTA). Las alertas se ven aquí y en la tablet, no en Home.</p>${tabs}${body}`;
   });
 
   function ahoraHtml(d) {
     return d.sucursales.map(s => {
       const tarde = s.items.filter(i => i.tarde), falta = s.items.filter(i => !i.done && !i.tarde);
       const head = tarde.length ? `<span class="pill" style="background:#fde2dc;color:#b3261e">⚠️ ${tarde.length} tarde</span>`
-        : s.listos === s.total ? '<span class="pill" style="background:#e3f3e6;color:#1e6b34">Todo listo</span>' : '';
+        : s.listos === s.total ? '<span class="pill" style="background:#e3f3e6;color:#1e6b34">Todo probado</span>' : '';
       const groups = s.grupos.map(g => {
         const its = s.items.filter(i => i.grupo === g);
         return `<div style="margin-top:10px"><strong>${esc(g)}</strong> <span class="hint">${its.filter(i => i.done).length}/${its.length}</span>
@@ -53,7 +53,7 @@
             style="${i.done ? 'background:#e3f3e6;color:#1e6b34' : i.tarde ? 'background:#fde2dc;color:#b3261e;font-weight:700' : ''}">${i.done ? '✓' : i.tarde ? '⚠️' : '○'} ${esc(i.nombre)}${i.done ? ` · ${hora(i.at)}` : ''}</span>`).join('')}</div></div>`;
       }).join('');
       return `<div class="card">
-        <div class="be-row"><span><strong>${esc(s.name)}</strong> · ${dia(s.date)}</span><strong>${s.listos}/${s.total} listos</strong></div>
+        <div class="be-row"><span><strong>${esc(s.name)}</strong> · ${dia(s.date)}</span><strong>${s.listos}/${s.total} probados</strong></div>
         <div>${head}</div>
         ${tarde.length ? `<p class="hint" style="color:#b3261e;margin:8px 0 0">Ya pasó la hora: ${tarde.map(i => `${esc(i.nombre)} (${esc(i.limite)})`).join(', ')}</p>` : ''}
         ${!tarde.length && falta.length ? `<p class="hint" style="margin:8px 0 0">Pendientes, aún a tiempo: ${falta.length}</p>` : ''}
@@ -66,7 +66,7 @@
     const filas = h.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>${hora(r.marked_at)}${r.offline ? ' 📴' : ''}</td>
       ${ui.loc === 'all' && locs.length > 1 ? `<td>${esc(r.sucursal)}</td>` : ''}
       <td>${esc(r.item)}</td><td class="hint">${esc(r.grupo)}</td>
-      <td>${r.done ? '<span style="color:#1e6b34">✓ Listo</span>' : '<span style="color:#b3261e">↺ Quitado</span>'}</td><td>${esc(r.quien)}</td>
+      <td>${r.done ? '<span style="color:#1e6b34">✓ Probado</span>' : '<span style="color:#b3261e">↺ Quitado</span>'}</td><td>${esc(r.quien)}</td>
       <td style="font-size:12px">${r.done ? notas(r) : ''}</td></tr>`).join('');
     return `<div class="card">
         <div class="row2">
@@ -111,7 +111,7 @@
     const it = g => d.items.filter(i => i.grupo === g);
     return `<div class="card">
         <label>Sucursal<select id="sLoc">${locs.map(l => `<option value="${l.id}" ${l.id === ui.setLoc ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
-        <p class="hint">Hora límite: si a esa hora algo no está marcado como listo, se pone en rojo en la tablet y aquí. Cada grupo tiene su hora; un producto puede tener la suya. Vacío en el grupo = sin alerta. El día empieza a las 5:00 am.</p>
+        <p class="hint">Hora límite: si a esa hora algo no se ha probado, se pone en rojo en la tablet y aquí. Cada grupo tiene su hora; un producto puede tener la suya. Vacío en el grupo = sin alerta. El día empieza a las 5:00 am.</p>
         <button class="btn primary" id="sSave">Guardar horarios</button></div>
       ${d.grupos.map(g => `<div class="card">
         <div class="be-row"><strong>${esc(g)}</strong>
