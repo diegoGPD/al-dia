@@ -15,14 +15,26 @@
   App.ui.checklistAlert = async (app) => {
     if (!isOwner()) return;
     try {
-      const miss = await api(`/gerente-admin/missing?${qLoc()}`);
+      // "Ya lo vi" hides the days already seen (on this browser); a newly
+      // missing day brings the banner back. The full list stays in Historial.
+      let seen; try { seen = new Set(JSON.parse(localStorage.getItem('aldia_cl_seen') || '[]')); } catch { seen = new Set(); }
+      const key = m => `${state.locationId}|${m.date}|${m.type}`;
+      const miss = (await api(`/gerente-admin/missing?${qLoc()}`)).filter(m => !seen.has(key(m)));
       if (!miss.length) return;
       const box = document.createElement('div');
       box.className = 'status-banner warn';
       box.style.cursor = 'pointer';
-      box.innerHTML = `<div class="status-title">⚠ ${miss.length} apertura${miss.length === 1 ? '' : 's'}/cierre${miss.length === 1 ? '' : 's'} sin registrar</div>
+      box.style.position = 'relative';
+      box.innerHTML = `<button class="btn tiny cl-seen" style="position:absolute;top:10px;right:10px">✕ Ya lo vi</button>
+        <div class="status-title" style="padding-right:110px">⚠ ${miss.length} apertura${miss.length === 1 ? '' : 's'}/cierre${miss.length === 1 ? '' : 's'} sin registrar</div>
         <div class="status-sub">${miss.slice(0, 4).map(m => `${m.type} ${dia(m.date)}${m.state === 'sin_finalizar' ? ' (sin finalizar)' : ''}`).join(' · ')}${miss.length > 4 ? ' …' : ''} — toca para ver</div>`;
       box.onclick = () => { ui.tab = 'historial'; location.hash = '#/gerentes'; };
+      box.querySelector('.cl-seen').onclick = ev => {
+        ev.stopPropagation();
+        miss.forEach(m => seen.add(key(m)));
+        try { localStorage.setItem('aldia_cl_seen', JSON.stringify([...seen].slice(-500))); } catch { /* private mode */ }
+        box.remove();
+      };
       const main = app.querySelector('.content') || app;
       const title = main.querySelector('.page-title');
       if (title && title.nextSibling) main.insertBefore(box, title.nextSibling); else main.prepend(box);
