@@ -208,7 +208,7 @@
       <button class="b2" data-act="goExpense"><span class="ico">💵</span>Agregar gasto</button>
       <button class="b3" data-act="goChecklists"><span class="ico">✅</span>Apertura / Cierre</button>
       <button class="b4" data-act="goChecador"><span class="ico">🕘</span>Checador<small>Entradas y salidas del equipo</small></button>
-      <button class="b6" data-act="goPrep"><span class="ico">🥣</span>Preparación<small>${esc(prepHomeLine())}</small></button>
+      <button class="b6" data-act="goPrep"><span class="ico">🥣</span>SOTA<small>${esc(prepHomeLine())}</small></button>
       <button class="b5" data-act="goInventario"><span class="ico">📦</span>Inventario<small>${esc(invHomeLine())}</small></button>
     </div>
     ${pend ? `<p class="sync pending" style="margin-top:14px">${pend} marcas del checklist guardadas en la tablet, pendientes de enviar. Se envían solas al volver el wifi.</p>` : ''}`;
@@ -620,7 +620,7 @@
       if (it) return reviewHtml(it);
       S.p.review = null;
     }
-    if (!v) return backBtn() + `<div class="card"><div class="big-note">${S.online ? 'Cargando…' : 'Sin conexión. Abre Preparación una vez con internet.'}</div></div>`;
+    if (!v) return backBtn() + `<div class="card"><div class="big-note">${S.online ? 'Cargando…' : 'Sin conexión. Abre SOTA una vez con internet.'}</div></div>`;
     const allDone = v.listos === v.total;
     const tile = i => {
       const armed = prepArm === i.id;

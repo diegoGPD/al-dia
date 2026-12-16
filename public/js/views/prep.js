@@ -16,7 +16,7 @@
   const notas = r => r.sazon ? ASP.map(([k, l]) => `<span title="${l}: ${NOTA[r[k]][0]}" style="color:${NOTA[r[k]][1]};font-weight:700">${l.slice(0, 3)} ${NOTA[r[k]][0]}</span>`).join(' · ') : '<span class="hint">—</span>';
 
   registerRoute('prep', async () => {
-    if (!isOwner()) return '<div class="card">Solo el administrador puede ver Preparación.</div>';
+    if (!isOwner()) return '<div class="card">Solo el administrador puede ver SOTA.</div>';
     const tabs = `<div class="quick-actions" style="margin-bottom:12px">${TABS.map(([k, l]) =>
       `<button class="btn ${ui.tab === k ? 'primary' : ''} p-tab" data-tab="${k}">${l}</button>`).join('')}</div>`;
     let body;
@@ -37,8 +37,8 @@
       if (!ui.setLoc) ui.setLoc = state.locationId;
       body = ajustesHtml(await api(`/prep/settings?location=${ui.setLoc}`));
     }
-    return `<h2 class="page-title">Preparación</h2>
-      <p class="hint" style="margin-top:-6px">Lo que la sucursal marca como listo en la tablet (Vista de Gerente → Preparación). Las alertas se ven aquí y en la tablet, no en Home.</p>${tabs}${body}`;
+    return `<h2 class="page-title">SOTA</h2>
+      <p class="hint" style="margin-top:-6px">Lo que la sucursal marca como listo en la tablet (Vista de Gerente → SOTA). Las alertas se ven aquí y en la tablet, no en Home.</p>${tabs}${body}`;
   });
 
   function ahoraHtml(d) {
