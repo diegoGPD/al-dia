@@ -495,7 +495,7 @@
   }
 
   // ---- quality review before "listo" (drawn images, no text needed) ----
-  const ASPECTOS = [['sazon', 'Sazón'], ['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
+  const ASPECTOS = [['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
   const NOTAS = [[4, 'Excelente', '#2e7d32'], [3, 'Bueno', '#7cb342'], [2, 'Regular', '#f9a825'], [1, 'Malo', '#c62828']];
   const MOUTH = { 4: 'M28 58 Q50 82 72 58', 3: 'M32 62 Q50 74 68 62', 2: 'M32 66 L68 66', 1: 'M32 72 Q50 56 68 72' };
   const face = (n, color) => `<svg viewBox="0 0 100 100" width="64" height="64" aria-hidden="true">
@@ -531,7 +531,7 @@
     }
     return `<div class="rv">
       <button class="btn small back" data-act="rvCancel">← Volver</button>
-      <div class="rv-title"><div><b>${esc(it.nombre)}</b><span>Prueba y califica las 5 cosas</span></div></div>
+      <div class="rv-title"><div><b>${esc(it.nombre)}</b><span>Prueba y califica las 4 cosas</span></div></div>
       ${ASPECTOS.map(([k, label]) => `<div class="rv-row"><div class="rv-label">${label}</div>
         <div class="rv-faces">${NOTAS.map(([n, name, color]) => `<button class="rv-face ${rv.scores[k] === n ? 'on' : rv.scores[k] ? 'off' : ''}"
           data-act="rvRate" data-k="${k}" data-n="${n}" style="--c:${color}">${face(n, color)}<span>${name}</span></button>`).join('')}</div></div>`).join('')}

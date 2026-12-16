@@ -11,9 +11,9 @@
   const dia = d => new Date(d + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' });
   const TABS = [['ahora', 'Ahora'], ['historial', 'Historial'], ['merma', 'Merma'], ['ajustes', 'Horarios y lista']];
   const NOTA = { 4: ['Excelente', '#2e7d32'], 3: ['Bueno', '#7cb342'], 2: ['Regular', '#c79100'], 1: ['Malo', '#c62828'] };
-  const ASP = [['sazon', 'Sazón'], ['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
+  const ASP = [['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
   const FR = { 0.25: '¼', 0.5: '½', 0.75: '¾', 1: 'Todo' };
-  const notas = r => r.sazon ? ASP.map(([k, l]) => `<span title="${l}: ${NOTA[r[k]][0]}" style="color:${NOTA[r[k]][1]};font-weight:700">${l.slice(0, 3)} ${NOTA[r[k]][0]}</span>`).join(' · ') : '<span class="hint">—</span>';
+  const notas = r => r.sabor ? ASP.map(([k, l]) => `<span title="${l}: ${NOTA[r[k]][0]}" style="color:${NOTA[r[k]][1]};font-weight:700">${l.slice(0, 3)} ${NOTA[r[k]][0]}</span>`).join(' · ') : '<span class="hint">—</span>';
 
   registerRoute('prep', async () => {
     if (!isOwner()) return '<div class="card">Solo el administrador puede ver SOTA.</div>';

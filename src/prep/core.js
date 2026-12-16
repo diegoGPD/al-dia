@@ -110,7 +110,10 @@ function board(locationId, date = businessDate(), nowMs = Date.now()) {
 }
 
 // ---------------------------------------------------------------- reviews --
-const ASPECTOS = ['sazon', 'sabor', 'olfato', 'textura', 'apariencia'];
+// Sabor, Olfato, Textura, Apariencia. prep_reviews also has a legacy `sazon`
+// column (NOT NULL, from the first version): it's never read and is filled
+// with the sabor score so the table needs no rebuild.
+const ASPECTOS = ['sabor', 'olfato', 'textura', 'apariencia'];
 const FRACCIONES = [0.25, 0.5, 0.75, 1];
 // Any aspect rated 1 (malo) means the batch is thrown out: then how much of
 // the inserto is required. Otherwise it's listo.
@@ -118,7 +121,7 @@ function checkReview(r) {
   const out = {};
   for (const a of ASPECTOS) {
     const v = Number(r[a]);
-    if (![1, 2, 3, 4].includes(v)) throw fail('Califica los 5 aspectos.');
+    if (![1, 2, 3, 4].includes(v)) throw fail('Califica los 4 aspectos.');
     out[a] = v;
   }
   const malo = ASPECTOS.some(a => out[a] === 1);
@@ -163,7 +166,7 @@ function saveMarks(locationId, who, marks, deviceNow) {
       if (rv) {
         const r = db.prepare(`INSERT INTO prep_reviews (location_id, item_id, business_date, sazon, sabor, olfato, textura, apariencia,
             resultado, gerente_id, tablet_id, client_uid, reviewed_at, device_ts, offline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(locationId, it.id, date, rv.sazon, rv.sabor, rv.olfato, rv.textura, rv.apariencia, rv.resultado,
+          .run(locationId, it.id, date, rv.sabor, rv.sabor, rv.olfato, rv.textura, rv.apariencia, rv.resultado,
             who.gerenteId || null, who.tabletId || null, uid, toSql(at), devTs, offline);
         if (rv.resultado === 'tirado') {
           db.prepare(`INSERT INTO prep_waste (review_id, location_id, item_id, business_date, fraccion, gerente_id, thrown_at)
@@ -188,7 +191,7 @@ function history({ locationIds, from, to, itemId = null, grupo = null, limit = 2
   if (grupo) { extra += ' AND i.grupo = ?'; args.push(grupo); }
   return db.prepare(
     `SELECT m.id, m.business_date, m.marked_at, m.done, m.offline, i.nombre item, i.grupo, l.name sucursal, m.location_id,
-            COALESCE(g.name, '—') quien, r.sazon, r.sabor, r.olfato, r.textura, r.apariencia
+            COALESCE(g.name, '—') quien, r.sabor, r.olfato, r.textura, r.apariencia
        FROM prep_marks m JOIN prep_items i ON i.id = m.item_id JOIN locations l ON l.id = m.location_id
        LEFT JOIN gerentes g ON g.id = m.gerente_id
        LEFT JOIN prep_reviews r ON m.client_uid = r.client_uid || ':m'
@@ -197,12 +200,12 @@ function history({ locationIds, from, to, itemId = null, grupo = null, limit = 2
 }
 
 // ------------------------------------------------------------------ merma --
-const ASPECTO_LABEL = { sazon: 'Sazón', sabor: 'Sabor', olfato: 'Olfato', textura: 'Textura', apariencia: 'Apariencia' };
+const ASPECTO_LABEL = { sabor: 'Sabor', olfato: 'Olfato', textura: 'Textura', apariencia: 'Apariencia' };
 function merma({ locationIds, from, to }) {
   if (!locationIds.length) return { rows: [], porItem: [], porAspecto: {} };
   const rows = db.prepare(
     `SELECT w.id, w.business_date, w.thrown_at, w.fraccion, i.nombre item, i.grupo, l.name sucursal, w.location_id,
-            COALESCE(g.name, '—') quien, r.sazon, r.sabor, r.olfato, r.textura, r.apariencia, r.offline
+            COALESCE(g.name, '—') quien, r.sabor, r.olfato, r.textura, r.apariencia, r.offline
        FROM prep_waste w JOIN prep_reviews r ON r.id = w.review_id JOIN prep_items i ON i.id = w.item_id
        JOIN locations l ON l.id = w.location_id LEFT JOIN gerentes g ON g.id = w.gerente_id
       WHERE w.location_id IN (${locationIds.map(() => '?').join(',')}) AND w.business_date BETWEEN ? AND ?
