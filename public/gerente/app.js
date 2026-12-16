@@ -475,14 +475,82 @@
     const now = Date.now();
     const items = b.items.map(it => {
       const op = local[it.id];
-      const done = op ? op.done : (fresh && it.done);
+      const thrownOp = op && op.review && op.review.fraccion;
+      const done = op ? (op.done && !thrownOp) : (fresh && it.done);
       const at = op ? (op.done ? new Date(op.device_ts).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : null) : (done ? hhmmOf(it.at) : null);
       const quien = op ? (op.done ? op.name : null) : (done ? it.quien : null);
       const tarde = !done && !!it.limite && now >= cutoffAt(today, it.limite);
-      return { ...it, done, at, quien, tarde, pending: !!op };
+      const tirado = thrownOp ? { fraccion: op.review.fraccion } : (op ? null : (fresh ? it.tirado : null));
+      return { ...it, done, at, quien, tarde, tirado, pending: !!op };
     });
     return { items, grupos: b.grupos, listos: items.filter(i => i.done).length, total: items.length, tarde: items.filter(i => i.tarde) };
   }
+
+  // ---- quality review before "listo" (drawn images, no text needed) ----
+  const ASPECTOS = [['sazon', 'Sazón'], ['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
+  const NOTAS = [[4, 'Excelente', '#2e7d32'], [3, 'Bueno', '#7cb342'], [2, 'Regular', '#f9a825'], [1, 'Malo', '#c62828']];
+  const MOUTH = { 4: 'M28 58 Q50 82 72 58', 3: 'M32 62 Q50 74 68 62', 2: 'M32 66 L68 66', 1: 'M32 72 Q50 56 68 72' };
+  const face = (n, color) => `<svg viewBox="0 0 100 100" width="64" height="64" aria-hidden="true">
+      <circle cx="50" cy="50" r="46" fill="${color}"/>
+      <circle cx="35" cy="40" r="6" fill="#fff"/><circle cx="65" cy="40" r="6" fill="#fff"/>
+      <path d="${MOUTH[n]}" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round"/></svg>`;
+  const trashImg = (size = 56) => `<svg viewBox="0 0 100 100" width="${size}" height="${size}" aria-hidden="true">
+      <rect x="22" y="30" width="56" height="62" rx="6" fill="#fff"/>
+      <rect x="14" y="18" width="72" height="10" rx="4" fill="#fff"/><rect x="40" y="8" width="20" height="10" rx="3" fill="#fff"/>
+      <rect x="34" y="40" width="6" height="42" rx="3" fill="#c62828"/><rect x="47" y="40" width="6" height="42" rx="3" fill="#c62828"/>
+      <rect x="60" y="40" width="6" height="42" rx="3" fill="#c62828"/></svg>`;
+  // A hotel-pan inserto seen from the side, filled to the share that was thrown.
+  const insertoImg = f => {
+    const top = 22, bottom = 84, h = (bottom - top) * f;
+    return `<svg viewBox="0 0 120 100" width="120" height="100" aria-hidden="true">
+      <clipPath id="ins${f * 100}"><path d="M14 ${top} L106 ${top} L96 ${bottom} L24 ${bottom} Z"/></clipPath>
+      <rect x="0" y="${bottom - h}" width="120" height="${h}" fill="#c62828" clip-path="url(#ins${f * 100})"/>
+      <path d="M14 ${top} L106 ${top} L96 ${bottom} L24 ${bottom} Z" fill="none" stroke="#333" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M6 ${top} L114 ${top}" stroke="#333" stroke-width="7" stroke-linecap="round"/></svg>`;
+  };
+  const FRAC = [[0.25, '¼'], [0.5, '½'], [0.75, '¾'], [1, 'Todo']];
+
+  function reviewHtml(it) {
+    const rv = S.p.review;
+    const all = ASPECTOS.every(([k]) => rv.scores[k]);
+    const malo = ASPECTOS.some(([k]) => rv.scores[k] === 1);
+    if (rv.step === 'trash') {
+      return `<div class="rv">
+        <button class="btn small back" data-act="rvBack">← Volver</button>
+        <div class="rv-title rv-bad">${trashImg(64)}<div><b>${esc(it.nombre)}</b><span>Se tira. ¿Cuánto del inserto se tiró?</span></div></div>
+        <div class="rv-frac">${FRAC.map(([f, l]) => `<button class="rv-fbtn" data-act="rvThrow" data-f="${f}">${insertoImg(f)}<b>${l}</b></button>`).join('')}</div>
+      </div>`;
+    }
+    return `<div class="rv">
+      <button class="btn small back" data-act="rvCancel">← Volver</button>
+      <div class="rv-title"><div><b>${esc(it.nombre)}</b><span>Prueba y califica las 5 cosas</span></div></div>
+      ${ASPECTOS.map(([k, label]) => `<div class="rv-row"><div class="rv-label">${label}</div>
+        <div class="rv-faces">${NOTAS.map(([n, name, color]) => `<button class="rv-face ${rv.scores[k] === n ? 'on' : rv.scores[k] ? 'off' : ''}"
+          data-act="rvRate" data-k="${k}" data-n="${n}" style="--c:${color}">${face(n, color)}<span>${name}</span></button>`).join('')}</div></div>`).join('')}
+      ${!all ? `<div class="rv-hint">Faltan ${ASPECTOS.filter(([k]) => !rv.scores[k]).length} por calificar</div>`
+        : malo ? `<button class="rv-go bad" data-act="rvTrash">${trashImg(48)}<span>TIRAR</span></button>`
+        : `<button class="rv-go ok" data-act="rvOk"><svg viewBox="0 0 100 100" width="48" height="48" aria-hidden="true"><path d="M20 52 L42 74 L82 28" stroke="#fff" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>LISTO</span></button>`}
+    </div>`;
+  }
+  function queueReview(it, extra) {
+    const q = prepQueue();
+    q.push({ client_uid: uid(), item_id: it.id, done: true, date: businessDate(), device_ts: new Date().toISOString(),
+      token: S.session.token, name: S.session.name, review: { ...S.p.review.scores, ...extra } });
+    LS.set(PREP_OUT, q);
+    S.p.review = null; render(); window.scrollTo(0, S.p.scrollY || 0);
+    prepSync();
+  }
+  ACT.rvRate = el => { S.p.review.scores[el.dataset.k] = Number(el.dataset.n); const y = window.scrollY; render(); window.scrollTo(0, y); };
+  ACT.rvCancel = () => { S.p.review = null; render(); window.scrollTo(0, S.p.scrollY || 0); };
+  ACT.rvBack = () => { S.p.review.step = 'rate'; render(); };
+  ACT.rvTrash = () => { S.p.review.step = 'trash'; render(); window.scrollTo(0, 0); };
+  ACT.rvOk = () => { const it = (prepView() || { items: [] }).items.find(i => i.id === S.p.review.item_id); if (it) queueReview(it, {}); };
+  ACT.rvThrow = el => {
+    const it = (prepView() || { items: [] }).items.find(i => i.id === S.p.review.item_id);
+    if (!it) return;
+    queueReview(it, { fraccion: Number(el.dataset.f) });
+    toast('Registrado como tirado. Prepara una tanda nueva.');
+  };
 
   async function prepLoad() {
     try { const d = await api('GET', '/g/prep'); LS.set(PREP_BOARD, d); return true; }
@@ -521,7 +589,7 @@
   // Lateness changes with the clock: refresh the board and redraw every minute.
   setInterval(() => {
     if (!S.session || (S.view !== 'prep' && S.view !== 'home')) return;
-    if (S.view === 'prep' && prepArm) return;            // don't redraw under a pending "¿quitar?"
+    if (S.view === 'prep' && (prepArm || S.p.review)) return;   // don't redraw under "¿quitar?" or an open review
     (S.online ? prepLoad() : Promise.resolve()).then(() => { if ((S.view === 'prep' && !prepArm) || S.view === 'home') render(); });
   }, 60e3);
 
@@ -539,20 +607,26 @@
 
   VIEWS.prep = () => {
     const v = prepView();
+    if (v && S.p.review) {
+      const it = v.items.find(i => i.id === S.p.review.item_id);
+      if (it) return reviewHtml(it);
+      S.p.review = null;
+    }
     if (!v) return backBtn() + `<div class="card"><div class="big-note">${S.online ? 'Cargando…' : 'Sin conexión. Abre Preparación una vez con internet.'}</div></div>`;
     const allDone = v.listos === v.total;
     const tile = i => {
       const armed = prepArm === i.id;
-      const cls = armed ? 'armed' : i.done ? 'done' : i.tarde ? 'late' : '';
+      const cls = armed ? 'armed' : i.done ? 'done' : i.tarde ? 'late' : i.tirado ? 'thrown' : '';
       const sub = armed ? '¿Quitar? Toca otra vez'
         : i.done ? `✓ LISTO${i.at ? ' · ' + esc(i.at) : ''}${i.quien ? ' · ' + esc(i.quien) : ''}`
-        : i.tarde ? `⚠️ Tarde (${esc(i.limite)})` : 'Toca cuando esté listo';
+        : i.tirado ? `Se tiró ${({ 0.25: '¼', 0.5: '½', 0.75: '¾', 1: 'todo' })[i.tirado.fraccion] || ''} · haz otra tanda${i.tarde ? ' · ⚠️ tarde' : ''}`
+        : i.tarde ? `⚠️ Tarde (${esc(i.limite)})` : 'Toca para probar y calificar';
       return `<button class="prep-tile ${cls}" data-act="prepTap" data-id="${i.id}"><b>${esc(i.nombre)}</b><span>${sub}</span></button>`;
     };
     return `${backBtn()}
       <div class="prep-head ${allDone ? 'ok' : v.tarde.length ? 'bad' : ''}">
         <div class="prep-count">${v.listos} <small>de</small> ${v.total} <small>listos</small></div>
-        <div>${allDone ? '¡Todo listo! 🎉' : v.tarde.length ? `⚠️ ${v.tarde.length} ya ${v.tarde.length === 1 ? 'va' : 'van'} tarde` : 'Toca cada cosa cuando esté lista'}</div>
+        <div>${allDone ? '¡Todo listo!' : v.tarde.length ? `⚠️ ${v.tarde.length} ya ${v.tarde.length === 1 ? 'va' : 'van'} tarde` : 'Toca cada cosa para probarla'}</div>
       </div>
       ${v.grupos.map(g => `<div class="prep-group"><h3>${esc(g)}</h3>
         <div class="prep-grid">${v.items.filter(i => i.grupo === g).map(tile).join('')}</div></div>`).join('')}
@@ -579,8 +653,14 @@
       return render();
     }
     clearTimeout(prepArmTimer); prepArm = null;
-    const q = prepQueue();
-    q.push({ client_uid: uid(), item_id: id, done: !it.done, date: businessDate(), device_ts: new Date().toISOString(),
+    if (!it.done) {                                        // not ready yet: taste and rate first
+      S.p.scrollY = window.scrollY;
+      S.p.review = { item_id: id, scores: {}, step: 'rate' };
+      render(); window.scrollTo(0, 0);
+      return;
+    }
+    const q = prepQueue();                                 // 2nd tap on a green tile: undo
+    q.push({ client_uid: uid(), item_id: id, done: false, date: businessDate(), device_ts: new Date().toISOString(),
       token: S.session.token, name: S.session.name });
     LS.set(PREP_OUT, q);
     render();

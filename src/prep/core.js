@@ -90,17 +90,44 @@ function board(locationId, date = businessDate(), nowMs = Date.now()) {
       WHERE m.location_id = ? AND m.business_date = ? ORDER BY m.marked_at, m.id`).all(locationId, date)) last[m.item_id] = m;
   const cut = cutoffs(locationId);
   const today = date === businessDate(nowMs);
+  const thrown = {};
+  for (const w of db.prepare(
+    `SELECT item_id, fraccion, thrown_at FROM prep_waste WHERE location_id = ? AND business_date = ? ORDER BY thrown_at`).all(locationId, date))
+    thrown[w.item_id] = w;
   const list = items().map(it => {
     const m = last[it.id];
     const limite = it.id in cut.items ? cut.items[it.id] : cut.grupos[it.grupo];
     const done = !!(m && m.done);
     const tarde = !done && !!limite && (date < businessDate(nowMs) || (today && nowMs >= cutoffMs(date, limite)));
+    const w = thrown[it.id];
     return { id: it.id, nombre: it.nombre, grupo: it.grupo, limite, done, tarde,
-      at: done ? m.marked_at : null, quien: done ? (m.gerente || '—') : null };
+      at: done ? m.marked_at : null, quien: done ? (m.gerente || '—') : null,
+      tirado: !done && w && (!m || w.thrown_at >= m.marked_at) ? { fraccion: w.fraccion, at: w.thrown_at } : null };
   });
   const tarde = list.filter(i => i.tarde);
   return { date, today, total: list.length, listos: list.filter(i => i.done).length,
     atrasados: tarde.length, items: list, grupos: GRUPOS.filter(g => list.some(i => i.grupo === g)) };
+}
+
+// ---------------------------------------------------------------- reviews --
+const ASPECTOS = ['sazon', 'sabor', 'olfato', 'textura', 'apariencia'];
+const FRACCIONES = [0.25, 0.5, 0.75, 1];
+// Any aspect rated 1 (malo) means the batch is thrown out: then how much of
+// the inserto is required. Otherwise it's listo.
+function checkReview(r) {
+  const out = {};
+  for (const a of ASPECTOS) {
+    const v = Number(r[a]);
+    if (![1, 2, 3, 4].includes(v)) throw fail('Califica los 5 aspectos.');
+    out[a] = v;
+  }
+  const malo = ASPECTOS.some(a => out[a] === 1);
+  out.resultado = malo ? 'tirado' : 'listo';
+  if (malo) {
+    out.fraccion = Number(r.fraccion);
+    if (!FRACCIONES.includes(out.fraccion)) throw fail('Indica cuánto del inserto se tiró.');
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ marks --
@@ -111,13 +138,18 @@ function saveMarks(locationId, who, marks, deviceNow) {
   if (marks.length > 500) throw fail('Demasiadas marcas en un envío');
   const now = Date.now(), today = businessDate(now);
   const drift = Number.isFinite(Date.parse(deviceNow || '')) ? Date.parse(deviceNow) - now : 0;
-  let saved = 0, duplicates = 0;
+  let saved = 0, duplicates = 0, rejected = 0;
   tx(() => {
     for (const m of marks) {
       const uid = String(m.client_uid || '').slice(0, 80) || null;
-      if (uid && db.prepare('SELECT 1 x FROM prep_marks WHERE client_uid = ?').get(uid)) { duplicates++; continue; }
+      if (uid && (db.prepare('SELECT 1 x FROM prep_marks WHERE client_uid = ?').get(uid)
+        || db.prepare('SELECT 1 x FROM prep_reviews WHERE client_uid = ?').get(uid))) { duplicates++; continue; }
       const it = db.prepare('SELECT id FROM prep_items WHERE id = ?').get(Number(m.item_id));
       if (!it) continue;                                          // item removed meanwhile: nothing to mark
+      // A malformed review is skipped, not thrown: one bad entry must not
+      // block the rest of the tablet's queue forever.
+      let rv = null;
+      if (m.review) { try { rv = checkReview(m.review); } catch { rejected++; continue; } }
       const date = badDate(m.date) ? today : m.date;
       if (date > today || date < addDays(today, -1)) continue;     // only today, or yesterday's late upload
       let at = now; let offline = 0;
@@ -127,13 +159,25 @@ function saveMarks(locationId, who, marks, deviceNow) {
         if (now - at > 2 * 60e3) offline = 1;
         if (now - at > 2 * 864e5) at = now;
       }
+      const devTs = m.device_ts ? String(m.device_ts).slice(0, 40) : null;
+      if (rv) {
+        const r = db.prepare(`INSERT INTO prep_reviews (location_id, item_id, business_date, sazon, sabor, olfato, textura, apariencia,
+            resultado, gerente_id, tablet_id, client_uid, reviewed_at, device_ts, offline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(locationId, it.id, date, rv.sazon, rv.sabor, rv.olfato, rv.textura, rv.apariencia, rv.resultado,
+            who.gerenteId || null, who.tabletId || null, uid, toSql(at), devTs, offline);
+        if (rv.resultado === 'tirado') {
+          db.prepare(`INSERT INTO prep_waste (review_id, location_id, item_id, business_date, fraccion, gerente_id, thrown_at)
+            VALUES (?,?,?,?,?,?,?)`).run(r.lastInsertRowid, locationId, it.id, date, rv.fraccion, who.gerenteId || null, toSql(at));
+          saved++; continue;                                       // thrown out: the item is still not ready
+        }
+      }
       db.prepare(`INSERT INTO prep_marks (location_id, item_id, business_date, done, gerente_id, tablet_id, client_uid, marked_at, device_ts, offline)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(locationId, it.id, date, m.done ? 1 : 0, who.gerenteId || null, who.tabletId || null,
-        uid, toSql(at), m.device_ts ? String(m.device_ts).slice(0, 40) : null, offline);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(locationId, it.id, date, m.done || rv ? 1 : 0, who.gerenteId || null, who.tabletId || null,
+        rv ? `${uid}:m` : uid, toSql(at), devTs, offline);
       saved++;
     }
   });
-  return { saved, duplicates };
+  return { saved, duplicates, rejected };
 }
 
 function history({ locationIds, from, to, itemId = null, grupo = null, limit = 2000 }) {
@@ -144,11 +188,34 @@ function history({ locationIds, from, to, itemId = null, grupo = null, limit = 2
   if (grupo) { extra += ' AND i.grupo = ?'; args.push(grupo); }
   return db.prepare(
     `SELECT m.id, m.business_date, m.marked_at, m.done, m.offline, i.nombre item, i.grupo, l.name sucursal, m.location_id,
-            COALESCE(g.name, '—') quien
+            COALESCE(g.name, '—') quien, r.sazon, r.sabor, r.olfato, r.textura, r.apariencia
        FROM prep_marks m JOIN prep_items i ON i.id = m.item_id JOIN locations l ON l.id = m.location_id
        LEFT JOIN gerentes g ON g.id = m.gerente_id
+       LEFT JOIN prep_reviews r ON m.client_uid = r.client_uid || ':m'
       WHERE m.location_id IN (${locationIds.map(() => '?').join(',')}) AND m.business_date BETWEEN ? AND ? ${extra}
       ORDER BY m.marked_at DESC, m.id DESC LIMIT ${Number(limit) || 2000}`).all(...args);
+}
+
+// ------------------------------------------------------------------ merma --
+const ASPECTO_LABEL = { sazon: 'Sazón', sabor: 'Sabor', olfato: 'Olfato', textura: 'Textura', apariencia: 'Apariencia' };
+function merma({ locationIds, from, to }) {
+  if (!locationIds.length) return { rows: [], porItem: [], porAspecto: {} };
+  const rows = db.prepare(
+    `SELECT w.id, w.business_date, w.thrown_at, w.fraccion, i.nombre item, i.grupo, l.name sucursal, w.location_id,
+            COALESCE(g.name, '—') quien, r.sazon, r.sabor, r.olfato, r.textura, r.apariencia, r.offline
+       FROM prep_waste w JOIN prep_reviews r ON r.id = w.review_id JOIN prep_items i ON i.id = w.item_id
+       JOIN locations l ON l.id = w.location_id LEFT JOIN gerentes g ON g.id = w.gerente_id
+      WHERE w.location_id IN (${locationIds.map(() => '?').join(',')}) AND w.business_date BETWEEN ? AND ?
+      ORDER BY w.thrown_at DESC, w.id DESC LIMIT 2000`).all(...locationIds, from, to)
+    .map(r => ({ ...r, malos: ASPECTOS.filter(a => r[a] === 1).map(a => ASPECTO_LABEL[a]) }));
+  const by = new Map(), porAspecto = Object.fromEntries(Object.values(ASPECTO_LABEL).map(l => [l, 0]));
+  for (const r of rows) {
+    const k = r.item;
+    const x = by.get(k) || { item: r.item, grupo: r.grupo, veces: 0, insertos: 0 };
+    x.veces++; x.insertos += r.fraccion; by.set(k, x);
+    for (const m of r.malos) porAspecto[m]++;
+  }
+  return { rows, porItem: [...by.values()].sort((a, b) => b.insertos - a.insertos || b.veces - a.veces), porAspecto };
 }
 
 // ------------------------------------------------------------------ items --
@@ -169,4 +236,4 @@ function saveItem(id, b) {
   return db.prepare('SELECT * FROM prep_items WHERE id = ?').get(cur.id);
 }
 
-module.exports = { GRUPOS, DEFAULT_CUTOFF, seedIfEmpty, items, cutoffs, saveCutoffs, cutoffMs, board, saveMarks, history, saveItem, businessDate, sqlMs };
+module.exports = { ASPECTOS, FRACCIONES, checkReview, merma, GRUPOS, DEFAULT_CUTOFF, seedIfEmpty, items, cutoffs, saveCutoffs, cutoffMs, board, saveMarks, history, saveItem, businessDate, sqlMs };

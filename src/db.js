@@ -1097,4 +1097,39 @@ CREATE TABLE IF NOT EXISTS prep_marks (
 CREATE INDEX IF NOT EXISTS idx_prep_marks_day ON prep_marks(location_id, business_date);
 CREATE INDEX IF NOT EXISTS idx_prep_marks_ts ON prep_marks(marked_at);`);
 
+// ---- Preparación: quality review before an item counts as listo, and waste ----
+// Scores 4 excelente · 3 bueno · 2 regular · 1 malo. Any 1 → the batch is
+// thrown out (prep_waste: how much of the inserto) and the item stays pending.
+db.exec(`
+CREATE TABLE IF NOT EXISTS prep_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES prep_items(id),
+  business_date TEXT NOT NULL,
+  sazon INTEGER NOT NULL CHECK (sazon BETWEEN 1 AND 4),
+  sabor INTEGER NOT NULL CHECK (sabor BETWEEN 1 AND 4),
+  olfato INTEGER NOT NULL CHECK (olfato BETWEEN 1 AND 4),
+  textura INTEGER NOT NULL CHECK (textura BETWEEN 1 AND 4),
+  apariencia INTEGER NOT NULL CHECK (apariencia BETWEEN 1 AND 4),
+  resultado TEXT NOT NULL CHECK (resultado IN ('listo','tirado')),
+  gerente_id INTEGER REFERENCES gerentes(id),
+  tablet_id INTEGER REFERENCES tablets(id),
+  client_uid TEXT UNIQUE,
+  reviewed_at TEXT NOT NULL,
+  device_ts TEXT,
+  offline INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_prep_reviews_day ON prep_reviews(location_id, business_date);
+CREATE TABLE IF NOT EXISTS prep_waste (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  review_id INTEGER NOT NULL UNIQUE REFERENCES prep_reviews(id) ON DELETE CASCADE,
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES prep_items(id),
+  business_date TEXT NOT NULL,
+  fraccion REAL NOT NULL CHECK (fraccion IN (0.25, 0.5, 0.75, 1)),
+  gerente_id INTEGER REFERENCES gerentes(id),
+  thrown_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prep_waste_day ON prep_waste(location_id, business_date);`);
+
 module.exports = { db, DATA_DIR, createLocation };

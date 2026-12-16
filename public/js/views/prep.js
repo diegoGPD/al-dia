@@ -9,7 +9,11 @@
   const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
   const hora = sql => sql ? new Date(sql.replace(' ', 'T') + 'Z').toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : '';
   const dia = d => new Date(d + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' });
-  const TABS = [['ahora', 'Ahora'], ['historial', 'Historial'], ['ajustes', 'Horarios y lista']];
+  const TABS = [['ahora', 'Ahora'], ['historial', 'Historial'], ['merma', 'Merma'], ['ajustes', 'Horarios y lista']];
+  const NOTA = { 4: ['Excelente', '#2e7d32'], 3: ['Bueno', '#7cb342'], 2: ['Regular', '#c79100'], 1: ['Malo', '#c62828'] };
+  const ASP = [['sazon', 'Sazón'], ['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
+  const FR = { 0.25: '¼', 0.5: '½', 0.75: '¾', 1: 'Todo' };
+  const notas = r => r.sazon ? ASP.map(([k, l]) => `<span title="${l}: ${NOTA[r[k]][0]}" style="color:${NOTA[r[k]][1]};font-weight:700">${l.slice(0, 3)} ${NOTA[r[k]][0]}</span>`).join(' · ') : '<span class="hint">—</span>';
 
   registerRoute('prep', async () => {
     if (!isOwner()) return '<div class="card">Solo el administrador puede ver Preparación.</div>';
@@ -23,6 +27,12 @@
       const h = await api(`/prep/history?${q}`);
       if (!ui.from) { ui.from = h.from; ui.to = h.to; }
       body = historialHtml(h);
+    } else if (ui.tab === 'merma') {
+      const q = new URLSearchParams({ location: ui.loc });
+      if (ui.from) q.set('from', ui.from); if (ui.to) q.set('to', ui.to);
+      const m = await api(`/prep/merma?${q}`);
+      if (!ui.from) { ui.from = m.from; ui.to = m.to; }
+      body = mermaHtml(m);
     } else {
       if (!ui.setLoc) ui.setLoc = state.locationId;
       body = ajustesHtml(await api(`/prep/settings?location=${ui.setLoc}`));
@@ -56,7 +66,8 @@
     const filas = h.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>${hora(r.marked_at)}${r.offline ? ' 📴' : ''}</td>
       ${ui.loc === 'all' && locs.length > 1 ? `<td>${esc(r.sucursal)}</td>` : ''}
       <td>${esc(r.item)}</td><td class="hint">${esc(r.grupo)}</td>
-      <td>${r.done ? '<span style="color:#1e6b34">✓ Listo</span>' : '<span style="color:#b3261e">↺ Quitado</span>'}</td><td>${esc(r.quien)}</td></tr>`).join('');
+      <td>${r.done ? '<span style="color:#1e6b34">✓ Listo</span>' : '<span style="color:#b3261e">↺ Quitado</span>'}</td><td>${esc(r.quien)}</td>
+      <td style="font-size:12px">${r.done ? notas(r) : ''}</td></tr>`).join('');
     return `<div class="card">
         <div class="row2">
           <label>Sucursal<select id="hLoc"><option value="all">Todas</option>${locs.map(l => `<option value="${l.id}" ${String(ui.loc) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
@@ -65,8 +76,34 @@
         <div class="row2"><label>Desde<input type="date" id="hFrom" value="${esc(ui.from)}"></label><label>Hasta<input type="date" id="hTo" value="${esc(ui.to)}"></label></div>
         <button class="btn primary" id="hApply">Aplicar</button></div>
       <div class="card" style="overflow-x:auto"><div class="card-title">${h.rows.length} marca${h.rows.length === 1 ? '' : 's'}</div>
-        ${h.rows.length ? `<table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Grupo</th><th>Acción</th><th>Quién</th></tr></thead>
+        ${h.rows.length ? `<table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Grupo</th><th>Acción</th><th>Quién</th><th>Calificación</th></tr></thead>
           <tbody>${filas}</tbody></table><p class="hint">📴 = marcado sin internet (hora real de la tablet).</p>` : '<div class="hint">Nada en estas fechas.</div>'}</div>`;
+  }
+
+  function filtros(id) {
+    const locs = state.me.locations;
+    return `<div class="card">
+        <div class="row2">
+          <label>Sucursal<select id="${id}Loc"><option value="all">Todas</option>${locs.map(l => `<option value="${l.id}" ${String(ui.loc) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+          <label>Desde<input type="date" id="${id}From" value="${esc(ui.from)}"></label>
+        </div>
+        <div class="row2"><label>Hasta<input type="date" id="${id}To" value="${esc(ui.to)}"></label><label style="align-self:end"><button class="btn primary" id="${id}Apply" style="width:100%">Aplicar</button></label></div></div>`;
+  }
+  function mermaHtml(m) {
+    const locs = state.me.locations;
+    const total = m.porItem.reduce((s, x) => s + x.insertos, 0);
+    const asp = Object.entries(m.porAspecto).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+    return filtros('m') + `
+      <div class="card highlight"><div class="be-row"><span>Tirado · ${dia(m.from)} – ${dia(m.to)}</span><strong>${m.rows.length} vez${m.rows.length === 1 ? '' : 'es'} · ${String(Math.round(total * 100) / 100)} insertos</strong></div>
+        ${asp.length ? `<div class="hint">Lo que salió mal: ${asp.map(([l, n]) => `${l} ${n}`).join(' · ')}</div>` : ''}</div>
+      <div class="card"><div class="card-title">Por producto</div>
+        ${m.porItem.length ? m.porItem.map(x => `<div class="list-row"><div><strong>${esc(x.item)}</strong><div class="hint">${esc(x.grupo)}</div></div>
+          <div class="list-right"><strong>${String(Math.round(x.insertos * 100) / 100)} insertos</strong><div class="hint">${x.veces} vez${x.veces === 1 ? '' : 'es'}</div></div></div>`).join('')
+          : '<div class="hint">Nada tirado en estas fechas.</div>'}</div>
+      ${m.rows.length ? `<div class="card" style="overflow-x:auto"><div class="card-title">Registro</div>
+        <table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Cuánto</th><th>Qué salió mal</th><th>Quién</th></tr></thead>
+        <tbody>${m.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>${hora(r.thrown_at)}${r.offline ? ' 📴' : ''}</td>${ui.loc === 'all' && locs.length > 1 ? `<td>${esc(r.sucursal)}</td>` : ''}
+          <td>${esc(r.item)}</td><td><strong>${FR[r.fraccion]}</strong> inserto</td><td style="color:#b3261e">${r.malos.join(', ')}</td><td>${esc(r.quien)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   }
 
   function ajustesHtml(d) {
@@ -93,6 +130,10 @@
     if (ha) ha.onclick = () => {
       ui.loc = app.querySelector('#hLoc').value; ui.grupo = app.querySelector('#hGrupo').value;
       ui.from = app.querySelector('#hFrom').value; ui.to = app.querySelector('#hTo').value; render();
+    };
+    const ma = app.querySelector('#mApply');
+    if (ma) ma.onclick = () => {
+      ui.loc = app.querySelector('#mLoc').value; ui.from = app.querySelector('#mFrom').value; ui.to = app.querySelector('#mTo').value; render();
     };
     const sl = app.querySelector('#sLoc');
     if (sl) sl.onchange = () => { ui.setLoc = Number(sl.value); render(); };

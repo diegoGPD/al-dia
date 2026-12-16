@@ -137,6 +137,36 @@ const q1 = (sql, ...a) => db.prepare(sql).get(...a);
   await owner('PUT', `/prep/items/${r.json.id}`, { activo: false });
   chk('hidden items leave the board', 36, (await tab('GET', '/g/prep', null, G)).json.total);
 
+  console.log('== quality review → listo, or thrown out ==');
+  const guaca = all.find(i => i.nombre === 'Guacamole').id, pico = all.find(i => i.nombre === 'Pico de gallo').id;
+  const good = { sazon: 4, sabor: 3, olfato: 4, textura: 2, apariencia: 3 };
+  const t = () => new Date().toISOString();
+  r = await tab('POST', '/g/prep/marks', { device_now: t(), marks: [{ client_uid: 'r1', item_id: pico, done: true, date, device_ts: t(), review: good }] }, G);
+  chk('good review → listo', [1, true], [r.json.saved, r.json.board.items.find(i => i.id === pico).done]);
+  chk('review stored with its scores', ['listo', 2], Object.values(q1(`SELECT resultado, textura FROM prep_reviews WHERE client_uid = 'r1'`)));
+  chk('incomplete review skipped, nothing stored', [0, 1, 0], await (async () => {
+    const x = (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'r2', item_id: guaca, done: true, date, device_ts: t(), review: { ...good, olfato: null } }] }, G)).json;
+    return [x.saved, x.rejected, q1(`SELECT COUNT(*) c FROM prep_reviews WHERE client_uid = 'r2'`).c]; })());
+  chk('bad without how much → skipped', 1, (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'r3', item_id: guaca, done: true, date, device_ts: t(), review: { ...good, olfato: 1 } }] }, G)).json.rejected);
+  r = await tab('POST', '/g/prep/marks', { device_now: t(), marks: [{ client_uid: 'r4', item_id: guaca, done: true, date, device_ts: t(), review: { ...good, olfato: 1, apariencia: 1, fraccion: 0.75 } }] }, G);
+  const gi = r.json.board.items.find(i => i.id === guaca);
+  chk('bad → thrown, item NOT listo, board says so', [false, 0.75], [gi.done, gi.tirado && gi.tirado.fraccion]);
+  chk('waste row with the fraction', [0.75, 'tirado'], [q1('SELECT fraccion f FROM prep_waste').f, q1(`SELECT resultado r FROM prep_reviews WHERE client_uid = 'r4'`).r]);
+  chk('same thrown upload twice = one waste row', [1, 1], await (async () => {
+    const x = (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'r4', item_id: guaca, done: true, date, device_ts: t(), review: { ...good, olfato: 1, fraccion: 0.75 } }] }, G)).json;
+    return [x.duplicates, q1('SELECT COUNT(*) c FROM prep_waste').c]; })());
+  r = await tab('POST', '/g/prep/marks', { device_now: t(), marks: [{ client_uid: 'r5', item_id: guaca, done: true, date, device_ts: t(), review: good }] }, G);
+  const g2 = r.json.board.items.find(i => i.id === guaca);
+  chk('new batch passes → listo, "tirado" note gone', [true, null], [g2.done, g2.tirado]);
+  await tab('POST', '/g/prep/marks', { device_now: t(), marks: [{ client_uid: 'r6', item_id: pico, done: true, date, device_ts: t(), review: { ...good, sazon: 1, fraccion: 1 } }] }, G);
+  r = await owner('GET', `/prep/merma?location=${MTY}`);
+  chk('merma: 2 throws, 1.75 insertos', [2, 1.75], [r.json.rows.length, r.json.porItem.reduce((s2, x) => s2 + x.insertos, 0)]);
+  chk('merma: what went wrong', { Sazón: 1, Sabor: 0, Olfato: 1, Textura: 0, Apariencia: 1 }, r.json.porAspecto);
+  chk('merma: biggest first', ['Pico de gallo', 'Guacamole'], r.json.porItem.map(x => x.item));
+  chk('TRC merma empty', 0, (await owner('GET', `/prep/merma?location=${TRC}`)).json.rows.length);
+  r = await owner('GET', `/prep/history?location=${MTY}`);
+  chk('history shows the scores next to the listo', 3, r.json.rows.find(x => x.item === 'Pico de gallo' && x.done).sabor);
+
   console.log('== money and home untouched ==');
   chk('no cost rows', costsBefore, q1('SELECT COUNT(*) c FROM oneoff_costs').c);
   chk('calc.summary identical', sumBefore, JSON.stringify(calc.summary(MTY, addDays(todayStr(), -7), todayStr())));

@@ -57,6 +57,11 @@ function staffRoutes(r) {
     res.json({ from, to, rows: prep.history({ locationIds: locs(req), from: from <= to ? from : to, to: from <= to ? to : from,
       grupo: prep.GRUPOS.includes(req.query.grupo) ? req.query.grupo : null, itemId: Number(req.query.item) || null }) });
   });
+  r.get('/prep/merma', requireOwner, (req, res) => {
+    const to = !badDate(req.query.to) ? req.query.to : prep.businessDate();
+    const from = !badDate(req.query.from) ? req.query.from : addDays(to, -6);
+    res.json({ from, to, ...prep.merma({ locationIds: locs(req), from: from <= to ? from : to, to: from <= to ? to : from }) });
+  });
   r.get('/prep/settings', requireOwner, (req, res) => {
     try { res.json({ grupos: prep.GRUPOS, items: prep.items({ all: true }), cutoffs: prep.cutoffs(oneLoc(req)), default_cutoff: prep.DEFAULT_CUTOFF }); }
     catch (e) { sendErr(res, e); }
