@@ -178,6 +178,17 @@ const today = todayStr();
     (await tab('POST', '/g/inventario/conteos', { client_uid: 'c4', device_ts: '2026-01-01T00:00:00Z', device_now: new Date().toISOString(), lineas: [{ insumo_id: sal.id, cantidad: 1 }] }, G),
      Math.abs(Date.parse(q1(`SELECT contado_en t FROM inventario_conteos WHERE client_uid = 'c4'`).t.replace(' ', 'T') + 'Z') - Date.now()) < 5000));
 
+  console.log('== the tablet PIN session also opens the purchase capture (/compra) ==');
+  r = await tab('GET', '/p/boot');
+  chk('boot: tablet mode, its sucursal only', ['tablet', [MTY]], [r.json.mode, r.json.locations.map(l => l.id)]);
+  r = await tab('GET', '/p/catalogo', null, G);
+  chk('catalog with the gerente token, no prices', [200, false], [r.status, /costo|precio/.test(JSON.stringify(r.json.insumos))]);
+  r = await tab('POST', '/p/compras', { client_uid: 'tab-c1', fecha: today, proveedor_nombre: 'Central A',
+    lineas: [{ insumo_id: queso.id, cantidad: 1, total: 180 }] }, G);
+  chk('purchase saved as Ana from the tablet', [200, ana], [r.status, q1(`SELECT gerente_id g FROM compras WHERE client_uid = 'tab-c1'`).g]);
+  chk('other sucursal refused', 403, (await tab('GET', `/p/catalogo?location=${TRC}`, null, G)).status);
+  chk('no token → PIN', 401, (await tab('GET', '/p/catalogo')).status);
+
   console.log('== merge: levels and counts follow the survivor ==');
   inv.mergeInsumos(sal.id, [salFina.id]);
   chk('salFina level gone, sal keeps its own', [0, 3], [q1('SELECT COUNT(*) c FROM insumo_niveles WHERE insumo_id = ?', salFina.id).c,

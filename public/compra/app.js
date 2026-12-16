@@ -121,7 +121,8 @@
     return `<div class="top"><span class="dot${S.online ? '' : ' off'}"></span>
       <div class="who"><b>${esc(S.session.name)}</b><span>${esc(locName)}</span></div>
       ${S.boot.locations.length > 1 ? '<button data-act="pickLoc">Sucursal</button>' : ''}
-      ${S.boot.mode === 'quick' ? '' : '<button data-act="lock">Salir</button>'}</div>`;
+      ${S.boot.mode === 'tablet' ? '<button data-act="toGerente">← Gerente</button>' : ''}
+      ${S.boot.mode === 'quick' || S.boot.mode === 'tablet' ? '' : '<button data-act="lock">Salir</button>'}</div>`;
   }
   function render() {
     const bare = ['pin', 'noaccess', 'dead', 'pickloc'].includes(S.view);
@@ -182,6 +183,8 @@
     <div style="display:grid;gap:10px;width:100%;max-width:340px">
       ${S.boot.locations.map(l => `<button class="btn" data-act="setLoc" data-id="${l.id}">${esc(l.name)}</button>`).join('')}</div></div>`;
   ACT.pickLoc = () => go('pickloc');
+  // On the sucursal tablet this screen is opened from the Vista de Gerente: go back there.
+  ACT.toGerente = () => { location.href = '/gerente/'; };
   ACT.setLoc = el => { S.loc = Number(el.dataset.id); openLoc(); };
 
   // ============================================================ CAPTURE ====

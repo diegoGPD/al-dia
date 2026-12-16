@@ -218,6 +218,13 @@
     if (p) return `${p} conteo${p === 1 ? '' : 's'} sin enviar`;
     return sh ? `Último conteo: ${haceDias(sh.ultimo)}` : 'Contar y ver qué comprar';
   }
+  // Purchases by product live in the /compra app. Hand it this PIN session so
+  // the gerente doesn't type the PIN again (same tablet, same token).
+  ACT.goCompra = () => {
+    if (!S.session) return;
+    LS.set('c.session', { id: S.session.id, name: S.session.name, token: S.session.token, last: Date.now() });
+    location.href = '/compra/';
+  };
   ACT.goScan = () => go('scan');
   ACT.goExpense = () => go('expense');
   ACT.goChecklists = () => go('checklists');
@@ -435,6 +442,7 @@
         ${pend ? `<p class="sync pending">Hay ${pend} conteo${pend === 1 ? '' : 's'} sin enviar; la lista se actualiza al volver el wifi.</p>` : ''}
         <div class="row" style="margin-top:8px">
           ${f.items.length ? '<button class="btn primary" data-act="invCopy">📋 Copiar lista</button>' : ''}
+          <button class="btn" data-act="goCompra">📦 Registrar compra</button>
           <button class="btn" data-act="goInventario">✏️ Nuevo conteo</button></div></div>
       <div class="card">${f.items.length ? f.items.map(item).join('') : '<div class="big-note">Nada por comprar 👍</div>'}</div>
       ${f.sin_contar.length ? `<div class="card"><b>Nunca contados (${f.sin_contar.length})</b><p class="hint">${f.sin_contar.map(s => esc(s.nombre)).join(', ')}</p></div>` : ''}`;
@@ -882,6 +890,7 @@
     if (!m) return backBtn() + '<div class="card"><div class="big-note">Cargando…</div></div>';
     if (!exp) exp = blankExp();
     return `${backBtn()}
+      ${exp.id ? '' : `<button class="btn primary full" data-act="goCompra" style="min-height:76px;font-size:22px;margin-bottom:14px">📦 Compra de insumos por producto<small style="display:block;font-size:15px;font-weight:600;opacity:.9">Comida, desechables, limpieza: producto, cantidad y costo</small></button>`}
       <div class="card">
         <div class="title">${exp.id ? 'Editar gasto' : 'Agregar gasto'}</div>
         <input class="in amount" id="xAmount" type="text" inputmode="decimal" placeholder="$0.00" value="${esc(exp.amount)}" autocomplete="off">

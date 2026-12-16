@@ -1,7 +1,7 @@
 // Keeps the purchase capture page loadable when the wifi drops. Network first, so a
 // new deploy is picked up the moment there is a connection; the cached copy is
 // only the fallback. API calls are never cached.
-const CACHE = 'compra-shell-v1';
+const CACHE = 'compra-shell-v2';
 const SHELL = ['/compra/', '/compra/app.js', '/compra/style.css', '/compra/normalize.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
