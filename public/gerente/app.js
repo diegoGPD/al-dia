@@ -441,11 +441,15 @@
         <p class="hint">Según el conteo de <b>${haceDias(f.ultimo)}</b>${f.ultimo ? ` (${esc(f.ultimo.quien)})` : ''}, menos lo que ya se compró después. Urgentes primero.</p>
         ${pend ? `<p class="sync pending">Hay ${pend} conteo${pend === 1 ? '' : 's'} sin enviar; la lista se actualiza al volver el wifi.</p>` : ''}
         <div class="row" style="margin-top:8px">
-          ${f.items.length ? '<button class="btn primary" data-act="invCopy">📋 Copiar lista</button>' : ''}
+          ${f.items.length ? '<button class="btn primary" data-act="invCopy">📋 Copiar mensaje</button>' : ''}
           <button class="btn" data-act="goCompra">📦 Registrar compra</button>
           <button class="btn" data-act="goInventario">✏️ Nuevo conteo</button></div></div>
       <div class="card">${f.items.length ? f.items.map(item).join('') : '<div class="big-note">Nada por comprar 👍</div>'}</div>
-      ${f.sin_contar.length ? `<div class="card"><b>Nunca contados (${f.sin_contar.length})</b><p class="hint">${f.sin_contar.map(s => esc(s.nombre)).join(', ')}</p></div>` : ''}`;
+      ${f.sin_contar.length ? `<div class="card"><b>Nunca contados (${f.sin_contar.length})</b><p class="hint">${f.sin_contar.map(s => esc(s.nombre)).join(', ')}</p></div>` : ''}
+      ${f.items.length && f.texto ? `<div class="card"><div class="title" style="font-size:22px">Mensaje: lo que hay que comprar</div>
+        <pre class="inv-msg">${esc(f.texto)}</pre>
+        <button class="btn primary full" data-act="invCopy" style="min-height:72px;font-size:22px">📋 Copiar mensaje</button>
+        <p class="hint" style="text-align:center;margin-top:8px">Pégalo en WhatsApp para pedir.</p></div>` : ''}`;
   };
   AFTER.faltantes = () => {
     if (S.online && !S.p.loaded) { S.p.loaded = true; invLoad().then(ok => { if (ok && S.view === 'faltantes') render(); }); }

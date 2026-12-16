@@ -221,8 +221,11 @@
     const hist = (f.historial || []).length ? `<div class="card"><div class="card-title">Conteos</div>
         ${f.historial.map(c => `<div class="list-row s-conteo" data-id="${c.id}" style="cursor:pointer"><div><strong>${utcToLocal(c.contado_en)}</strong>
           <div class="hint">${esc(c.quien)} · ${c.lineas} insumo${c.lineas === 1 ? '' : 's'}${c.offline ? ' · 📴' : ''}</div></div><div class="list-right">Ver</div></div>`).join('')}</div>` : '';
+    const msg = f.items.length && f.texto ? `<div class="card"><div class="card-title">Mensaje: lo que hay que comprar</div>
+        <pre style="white-space:pre-wrap;background:#f1f8e9;border:2px dashed #7cb342;border-radius:12px;padding:12px;font:14px/1.5 inherit;margin:8px 0">${esc(f.texto)}</pre>
+        <button class="btn primary" id="sCopy2">📋 Copiar mensaje</button></div>` : '';
     return head + `<div class="card">${rows || '<div class="hint">Nada por comprar según el último conteo.</div>'}
-        ${total ? `<div class="be-row" style="margin-top:10px"><span>Estimado con el último precio</span><strong>${money(total)}</strong></div>` : ''}</div>` + sin + hist;
+        ${total ? `<div class="be-row" style="margin-top:10px"><span>Estimado con el último precio</span><strong>${money(total)}</strong></div>` : ''}</div>` + msg + sin + hist;
   }
 
   function nivelesHtml(d) {
@@ -317,6 +320,11 @@
   registerRoute('inventario_bind', (app) => {
     app.querySelectorAll('.i-tab').forEach(b => b.onclick = () => { ui.tab = b.dataset.tab; render(); });
     // ---- stock
+    const sc2 = app.querySelector('#sCopy2');
+    if (sc2) sc2.onclick = guard(async () => {
+      const f = await api(`/inventario/faltantes?location=${state.locationId}`);
+      await navigator.clipboard.writeText(f.texto); toast('Mensaje copiado');
+    });
     const sc = app.querySelector('#sCopy');
     if (sc) sc.onclick = guard(async () => {
       const f = await api(`/inventario/faltantes?location=${state.locationId}`);
