@@ -178,6 +178,17 @@ const today = todayStr();
     (await tab('POST', '/g/inventario/conteos', { client_uid: 'c4', device_ts: '2026-01-01T00:00:00Z', device_now: new Date().toISOString(), lineas: [{ insumo_id: sal.id, cantidad: 1 }] }, G),
      Math.abs(Date.parse(q1(`SELECT contado_en t FROM inventario_conteos WHERE client_uid = 'c4'`).t.replace(' ', 'T') + 'Z') - Date.now()) < 5000));
 
+  console.log('== stock actual (Resumen → Stock actual) ==');
+  r = await owner('GET', `/inventario/stock?location=${MTY}`);
+  const st = Object.fromEntries(r.json.items.map(i => [i.nombre, i]));
+  chk('every tracked insumo listed, counts add up', r.json.items.length,
+    r.json.resumen.urgente + r.json.resumen.bajo + r.json.resumen.ok + r.json.resumen.sin_contar);
+  chk('queso: counted 1 < mín 2 → urgente', ['urgente', 1], [st.Queso.estado, st.Queso.disponible]);
+  chk('vasos: 300 = ideal → ok, valued at last price', ['ok', 300, true], [st['Vasos 16oz'].estado, st['Vasos 16oz'].disponible, st['Vasos 16oz'].valor > 0]);
+  chk('papa: 12 counted + compras after → hay = count + bought', st.Papa.contado + st.Papa.comprado_desde, st.Papa.disponible);
+  chk('urgent first', 'urgente', r.json.items[0].estado);
+  chk('another owner\'s sucursal refused', 403, (await owner('GET', '/inventario/stock?location=999')).status);
+
   console.log('== the tablet PIN session also opens the purchase capture (/compra) ==');
   r = await tab('GET', '/p/boot');
   chk('boot: tablet mode, its sucursal only', ['tablet', [MTY]], [r.json.mode, r.json.locations.map(l => l.id)]);

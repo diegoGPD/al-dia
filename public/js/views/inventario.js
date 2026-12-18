@@ -6,7 +6,7 @@
   const { api, state, registerRoute, render, esc, toast, money, money2 } = App;
   const { isOwner, qLoc, modal } = App.ui;
 
-  const ui = { tab: 'resumen', loc: 'current', categoria: '', proveedor: '', from: '', to: '', insumo: null, sel: new Set(), verInactivos: false };
+  const ui = { vista: 'precios', tab: 'resumen', loc: 'current', categoria: '', proveedor: '', from: '', to: '', insumo: null, sel: new Set(), verInactivos: false };
   const chart = { days: 30, mode: 'compras', tipo: 'todo' };
   const dia = d => new Date(d + 'T12:00:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
   const diaL = d => new Date(d + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -48,9 +48,18 @@
     const cat = await api(`/inventario/insumos${ui.tab === 'catalogo' && ui.verInactivos ? '?inactivos=1' : ''}`);
     let body = '';
     if (ui.tab === 'resumen') {
-      const [r, provs] = await Promise.all([api(`/inventario/resumen?${filterQuery()}`), api('/inventario/proveedores')]);
-      if (!ui.from) { ui.from = r.filtros.from; ui.to = r.filtros.to; }
-      body = filtersHtml(provs, cat.categorias) + resumenHtml(r);
+      const switcher = `<div class="seg" style="display:flex;gap:8px;margin-bottom:12px">
+        <button class="btn ${ui.vista === 'precios' ? 'primary' : ''} i-vista" data-v="precios" style="flex:1">💲 Precios y gasto</button>
+        <button class="btn ${ui.vista === 'stock' ? 'primary' : ''} i-vista" data-v="stock" style="flex:1">📦 Stock actual</button></div>`;
+      if (ui.vista === 'stock') {
+        const ids = ui.loc === 'all' ? state.me.locations.map(l => l.id) : [state.locationId];
+        const all = await Promise.all(ids.map(id => api(`/inventario/stock?location=${id}`)));
+        body = switcher + stockLocHtml() + all.map(stockHtml).join('');
+      } else {
+        const [r, provs] = await Promise.all([api(`/inventario/resumen?${filterQuery()}`), api('/inventario/proveedores')]);
+        if (!ui.from) { ui.from = r.filtros.from; ui.to = r.filtros.to; }
+        body = switcher + filtersHtml(provs, cat.categorias) + resumenHtml(r);
+      }
     } else if (ui.tab === 'precios') {
       const provs = await api('/inventario/proveedores');
       const usados = cat.insumos.filter(i => i.compras > 0);
@@ -72,6 +81,42 @@
   });
 
   // ---------------------------------------------------------------- html ----
+  // ---- stock actual: latest count + compras since, against the levels
+  const fq = n => String(Math.round(Number(n) * 1000) / 1000);
+  const ESTADO = { urgente: ['Urgente', '#fde2dc', '#b3261e'], bajo: ['Bajo', '#fff1d6', '#8a5a00'], ok: ['OK', '#e3f3e6', '#1e6b34'], sin_contar: ['Sin contar', '#eceeea', '#5f6b62'] };
+  const haceTxt = sql => {
+    if (!sql) return '';
+    const d = Math.floor((Date.now() - Date.parse(sql.replace(' ', 'T') + 'Z')) / 864e5);
+    return d <= 0 ? 'hoy' : d === 1 ? 'ayer' : `hace ${d} días`;
+  };
+  function stockLocHtml() {
+    return `<div class="card"><label>Sucursal<select id="stLoc">
+      <option value="current" ${ui.loc !== 'all' ? 'selected' : ''}>${esc((state.me.locations.find(l => l.id === state.locationId) || {}).name || 'Actual')}</option>
+      ${state.me.locations.length > 1 ? `<option value="all" ${ui.loc === 'all' ? 'selected' : ''}>Todas</option>` : ''}</select></label></div>`;
+  }
+  function stockHtml(d) {
+    const r = d.resumen, u = d.ultimo;
+    const pill = e => `<span class="pill" style="background:${ESTADO[e][1]};color:${ESTADO[e][2]};font-weight:700">${ESTADO[e][0]}</span>`;
+    const row = i => {
+      const pct = i.recomendado && i.disponible !== null ? Math.min(100, Math.round(100 * i.disponible / i.recomendado)) : null;
+      const minPct = i.recomendado ? Math.min(100, Math.round(100 * i.minimo / i.recomendado)) : null;
+      return `<div class="list-row" style="flex-wrap:wrap">
+        <div style="flex:1 1 220px"><strong>${esc(i.nombre)}</strong> ${pill(i.estado)}
+          <div class="hint">${i.zona ? esc(i.zona) + ' · ' : ''}${i.contado_en ? `contado ${haceTxt(i.contado_en)}: ${fq(i.contado)} ${esc(i.unidad)}${i.comprado_desde ? ` + comprado ${fq(i.comprado_desde)}` : ''}` : 'nunca contado'}
+            ${i.recomendado !== null ? ` · mín ${fq(i.minimo)} · ideal ${fq(i.recomendado)}` : ' · sin nivel'}</div>
+          ${pct !== null ? `<div style="position:relative;height:10px;border-radius:5px;background:#e8eae2;margin-top:6px;overflow:hidden">
+            <div style="height:100%;width:${Math.max(2, pct)}%;background:${ESTADO[i.estado][2]}"></div>
+            <div style="position:absolute;top:0;bottom:0;left:${minPct}%;width:2px;background:#333;opacity:.5"></div></div>` : ''}</div>
+        <div class="list-right" style="text-align:right"><strong>${i.disponible !== null ? `${fq(i.disponible)} ${esc(i.unidad)}` : '—'}</strong>
+          ${i.valor ? `<div class="hint">≈ ${money(i.valor)}</div>` : ''}</div></div>`;
+    };
+    return `<div class="card highlight">
+        <div class="be-row"><span><strong>${esc(d.name)}</strong> · stock actual</span><strong>${r.valor ? '≈ ' + money(r.valor) : ''}</strong></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${['urgente', 'bajo', 'ok', 'sin_contar'].map(e => `${pill(e)} <b>${r[e]}</b>`).join(' &nbsp; ')}</div>
+        <div class="hint" style="margin-top:6px">Último conteo: ${u ? `${haceTxt(u.contado_en)} por ${esc(u.quien)}` : 'aún no hay conteos'}. Hay = último conteo + compras registradas después. Valor ≈ con el último precio de compra.</div></div>
+      <div class="card">${d.items.length ? d.items.map(row).join('') : '<div class="hint">Nada que mostrar: pon niveles en la pestaña Niveles y haz un conteo en la tablet.</div>'}</div>`;
+  }
+
   function resumenHtml(r) {
     const top = r.rows.slice(0, 10), max = top.length ? top[0].gasto : 1;
     const delta = r.total_prev > 0 ? (r.total - r.total_prev) / r.total_prev * 100 : null;
@@ -318,6 +363,9 @@
 
   registerRoute('inventario_bind', (app) => {
     app.querySelectorAll('.i-tab').forEach(b => b.onclick = () => { ui.tab = b.dataset.tab; render(); });
+    app.querySelectorAll('.i-vista').forEach(b => b.onclick = () => { ui.vista = b.dataset.v; render(); });
+    const stl = app.querySelector('#stLoc');
+    if (stl) stl.onchange = () => { ui.loc = stl.value; render(); };
     // ---- stock
     const sc2 = app.querySelector('#sCopy2');
     if (sc2) sc2.onclick = guard(async () => {

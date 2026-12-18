@@ -340,6 +340,10 @@ function staffRoutes(r) {
     const f = stock.faltantes(loc, { prices: true });
     res.json({ ...f, texto: stock.textoLista(locName(loc), f), historial: stock.historial(loc, 20) });
   }));
+  r.get(`${I}/stock`, requireAdmin, h((req, res) => {
+    const loc = oneLoc(req);
+    res.json({ location_id: loc, name: locName(loc), ...stock.stockActual(loc) });
+  }));
   r.get(`${I}/conteos/:id`, requireAdmin, h((req, res) => res.json(stock.conteoDetalle(oneLoc(req), req.params.id))));
 
   // ---- cost charts --------------------------------------------------------

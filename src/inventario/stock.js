@@ -266,6 +266,41 @@ function faltantes(locationId, { prices = true } = {}) {
   return { items, sin_contar: sinContar, ultimo: ultimoConteo(locationId), generado: sqlNow() };
 }
 
+// Current stock of every insumo this sucursal tracks (has a level or was
+// counted): latest count + compras logged after it, against its levels.
+// estado: urgente (< mínimo) · bajo (< recomendado) · ok · sin_contar.
+function stockActual(locationId) {
+  const last = latestCounts(locationId);
+  const lv = Object.fromEntries(db.prepare('SELECT * FROM insumo_niveles WHERE location_id = ?').all(locationId).map(r => [r.insumo_id, r]));
+  const ids = new Set([...Object.keys(lv), ...Object.keys(last)].map(Number));
+  const boughtSince = db.prepare(
+    `SELECT COALESCE(SUM(l.cantidad_base), 0) q FROM compra_lineas l JOIN compras c ON c.id = l.compra_id
+      WHERE l.insumo_id = ? AND c.location_id = ? AND c.creado_en > ?`);
+  const lastPrice = db.prepare(
+    `SELECT l.costo_unitario_base p FROM compra_lineas l JOIN compras c ON c.id = l.compra_id
+      WHERE l.insumo_id = ? ORDER BY (c.location_id = ?) DESC, c.fecha DESC, l.id DESC LIMIT 1`);
+  const items = [];
+  for (const id of ids) {
+    const ins = db.prepare('SELECT id, nombre, categoria, unidad_base FROM insumos WHERE id = ? AND activo = 1 AND merged_into IS NULL').get(id);
+    if (!ins) continue;
+    const n = lv[id] || null, c = last[id] || null;
+    const comprado = c ? round4(boughtSince.get(id, locationId, c.contado_en).q) : 0;
+    const disponible = c ? round4(c.qty + comprado) : null;
+    const estado = !c ? 'sin_contar' : n && disponible < n.minimo ? 'urgente' : n && disponible < n.recomendado ? 'bajo' : 'ok';
+    const p = lastPrice.get(id, locationId);
+    items.push({ insumo_id: id, nombre: ins.nombre, categoria: ins.categoria, unidad: ins.unidad_base, zona: n ? n.zona : null,
+      minimo: n ? n.minimo : null, recomendado: n ? n.recomendado : null,
+      contado: c ? c.qty : null, contado_en: c ? c.contado_en : null, comprado_desde: comprado, disponible, estado,
+      valor: disponible !== null && p ? Math.round(disponible * p.p * 100) / 100 : null });
+  }
+  const ORDER = { urgente: 0, bajo: 1, ok: 2, sin_contar: 3 };
+  items.sort((a, b) => ORDER[a.estado] - ORDER[b.estado] || String(a.zona || 'zzz').localeCompare(String(b.zona || 'zzz')) || a.nombre.localeCompare(b.nombre));
+  const count = e => items.filter(i => i.estado === e).length;
+  return { items, ultimo: ultimoConteo(locationId),
+    resumen: { urgente: count('urgente'), bajo: count('bajo'), ok: count('ok'), sin_contar: count('sin_contar'),
+      valor: Math.round(items.reduce((s2, i) => s2 + (i.valor || 0), 0) * 100) / 100 } };
+}
+
 // Plain text for WhatsApp, grouped by supplier.
 function textoLista(locationName, f) {
   const fmt = n => String(round4(n)).replace(/\.0+$/, '');
@@ -287,4 +322,4 @@ function textoLista(locationName, f) {
 }
 
 module.exports = { niveles, saveNiveles, hoja, saveConteo, ultimoConteo, latestCounts, historial, conteoDetalle,
-  proveedorSugerido, presentacionHabitual, faltantes, textoLista };
+  proveedorSugerido, presentacionHabitual, faltantes, textoLista, stockActual };
