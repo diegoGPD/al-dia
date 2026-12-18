@@ -13,7 +13,6 @@
 
   // Dashboard banner: days with no apertura / cierre at the current location.
   App.ui.checklistAlert = async (app) => {
-    if (!isOwner()) return;
     try {
       // "Ya lo vi" hides the days already seen (on this browser); a newly
       // missing day brings the banner back. The full list stays in Historial.
@@ -46,7 +45,6 @@
       .map(([k, l]) => `<button class="btn ${ui.tab === k ? 'primary' : ''} g-tab" data-tab="${k}">${l}</button>`).join('')}</div>`;
 
   registerRoute('gerentes', async () => {
-    if (!isOwner()) return '<div class="card">Solo el administrador puede ver esta sección.</div>';
     let body = '';
     if (ui.tab === 'gerentes') body = gerentesHtml(await api('/gerente-admin/gerentes'));
     else if (ui.tab === 'tablets') body = tabletsHtml(await api('/gerente-admin/tablets'));

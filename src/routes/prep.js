@@ -5,7 +5,7 @@
 //                page, never the home dashboard), history, cutoffs, the list.
 'use strict';
 const { db } = require('../db');
-const { requireOwner } = require('../auth');
+const { requireAdmin } = require('../auth');
 const { badDate, addDays } = require('../lib/dates');
 const prep = require('../prep/core');
 
@@ -46,33 +46,33 @@ function staffRoutes(r) {
   };
 
   // Live board for every sucursal the owner has (or one).
-  r.get('/prep/status', requireOwner, (req, res) => {
+  r.get('/prep/status', requireAdmin, (req, res) => {
     const date = !badDate(req.query.date) ? req.query.date : prep.businessDate();
     const names = Object.fromEntries(db.prepare('SELECT id, name FROM locations').all().map(l => [l.id, l.name]));
     res.json({ date, today: prep.businessDate(), sucursales: locs(req).map(id => ({ id, name: names[id], ...prep.board(id, date) })) });
   });
-  r.get('/prep/history', requireOwner, (req, res) => {
+  r.get('/prep/history', requireAdmin, (req, res) => {
     const to = !badDate(req.query.to) ? req.query.to : prep.businessDate();
     const from = !badDate(req.query.from) ? req.query.from : addDays(to, -6);
     res.json({ from, to, rows: prep.history({ locationIds: locs(req), from: from <= to ? from : to, to: from <= to ? to : from,
       grupo: prep.GRUPOS.includes(req.query.grupo) ? req.query.grupo : null, itemId: Number(req.query.item) || null }) });
   });
-  r.get('/prep/merma', requireOwner, (req, res) => {
+  r.get('/prep/merma', requireAdmin, (req, res) => {
     const to = !badDate(req.query.to) ? req.query.to : prep.businessDate();
     const from = !badDate(req.query.from) ? req.query.from : addDays(to, -6);
     res.json({ from, to, ...prep.merma({ locationIds: locs(req), from: from <= to ? from : to, to: from <= to ? to : from }) });
   });
-  r.get('/prep/settings', requireOwner, (req, res) => {
+  r.get('/prep/settings', requireAdmin, (req, res) => {
     try { res.json({ grupos: prep.GRUPOS, items: prep.items({ all: true }), cutoffs: prep.cutoffs(oneLoc(req)), default_cutoff: prep.DEFAULT_CUTOFF }); }
     catch (e) { sendErr(res, e); }
   });
-  r.put('/prep/cutoffs', requireOwner, (req, res) => {
+  r.put('/prep/cutoffs', requireAdmin, (req, res) => {
     try { res.json(prep.saveCutoffs(oneLoc(req), req.body)); } catch (e) { sendErr(res, e); }
   });
-  r.post('/prep/items', requireOwner, (req, res) => {
+  r.post('/prep/items', requireAdmin, (req, res) => {
     try { res.json(prep.saveItem(null, req.body)); } catch (e) { sendErr(res, e); }
   });
-  r.put('/prep/items/:id', requireOwner, (req, res) => {
+  r.put('/prep/items/:id', requireAdmin, (req, res) => {
     try { res.json(prep.saveItem(req.params.id, req.body)); } catch (e) { sendErr(res, e); }
   });
 }

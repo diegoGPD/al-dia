@@ -4,7 +4,6 @@
 'use strict';
 (() => {
   const { api, state, registerRoute, render, esc, toast } = App;
-  const { isOwner } = App.ui;
   const ui = { tab: 'ahora', loc: 'all', from: '', to: '', grupo: '', setLoc: null };
   const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
   const hora = sql => sql ? new Date(sql.replace(' ', 'T') + 'Z').toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : '';
@@ -16,7 +15,6 @@
   const notas = r => r.sabor ? ASP.map(([k, l]) => `<span title="${l}: ${NOTA[r[k]][0]}" style="color:${NOTA[r[k]][1]};font-weight:700">${l.slice(0, 3)} ${NOTA[r[k]][0]}</span>`).join(' · ') : '<span class="hint">—</span>';
 
   registerRoute('prep', async () => {
-    if (!isOwner()) return '<div class="card">Solo el administrador puede ver SOTA.</div>';
     const tabs = `<div class="quick-actions" style="margin-bottom:12px">${TABS.map(([k, l]) =>
       `<button class="btn ${ui.tab === k ? 'primary' : ''} p-tab" data-tab="${k}">${l}</button>`).join('')}</div>`;
     let body;

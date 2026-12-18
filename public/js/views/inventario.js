@@ -45,7 +45,6 @@
   }
 
   registerRoute('inventario', async () => {
-    if (!isOwner()) return '<div class="card">Solo el administrador puede ver Inventario.</div>';
     const cat = await api(`/inventario/insumos${ui.tab === 'catalogo' && ui.verInactivos ? '?inactivos=1' : ''}`);
     let body = '';
     if (ui.tab === 'resumen') {

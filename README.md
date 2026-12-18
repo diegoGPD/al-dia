@@ -87,6 +87,9 @@ Managers: the owner resets it from **Settings → People → ✎**. For the owne
 node scripts/reset-password.js you@email.com newpassword123
 ```
 
+## Logs tab (admin)
+Inventario, SOTA and Vista de Gerente live under the **Logs** tab in the bottom bar (no longer in Settings). Every admin user can use them: the owner sees every sucursal; a manager sees and edits only their own sucursales (gerentes shared with another sucursal keep it when a manager edits them). Cost charts on the Costs page and the rest of Settings stay owner-only.
+
 ## Vista de Gerente (tablet compartida)
 A touch-first screen at **`/gerente`** for the shared tablet in each sucursal. A gerente can do three things there and nothing else: scan a loyalty card, log an expense, and run the apertura / cierre checklist. It has no access to dashboards, settings or any financial data — the tablet talks only to `/api/g/*`.
 

@@ -8,7 +8,7 @@
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
-const { requireOwner, signToken, verifyToken, parseCookies } = require('../auth');
+const { requireOwner, requireAdmin, signToken, verifyToken, parseCookies } = require('../auth');
 const { todayStr, addDays, badDate, daysBetween } = require('../lib/dates');
 const inv = require('../inventario/core');
 const comp = require('../inventario/composition');
@@ -200,37 +200,37 @@ function staffRoutes(r) {
     proveedorId: Number(req.query.proveedor) || null });
 
   // ---- catalog ------------------------------------------------------------
-  r.get(`${I}/insumos`, requireOwner, (req, res) => res.json({
+  r.get(`${I}/insumos`, requireAdmin, (req, res) => res.json({
     categorias: inv.CATEGORIAS, unidades: inv.UNIDADES,
     insumos: inv.listInsumos({ pendientes: req.query.pendientes === '1', incluirInactivos: req.query.inactivos === '1' }),
     pendientes: db.prepare('SELECT COUNT(*) c FROM insumos WHERE revisado = 0 AND activo = 1 AND merged_into IS NULL').get().c
   }));
-  r.post(`${I}/insumos`, requireOwner, h((req, res) => {
+  r.post(`${I}/insumos`, requireAdmin, h((req, res) => {
     res.json(inv.findOrCreateInsumo(req.body, { userId: req.user.id }));
   }));
   // Base catalog: everything the restaurant buys, loaded once from the repo file.
-  r.get(`${I}/catalogo-base`, requireOwner, (req, res) => {
+  r.get(`${I}/catalogo-base`, requireAdmin, (req, res) => {
     const seed = require('../../data-seed/catalogo-base.json');
     const have = new Set(db.prepare('SELECT nombre_normalizado n FROM insumos WHERE activo = 1 AND merged_into IS NULL').all().map(r => r.n));
     const { normalize } = require('../../public/compra/normalize');
     const faltan = seed.insumos.filter(i => !have.has(normalize(i.nombre))).length;
     res.json({ proveedores: seed.proveedores.length, insumos: seed.insumos.length, faltan });
   });
-  r.post(`${I}/catalogo-base`, requireOwner, h((req, res) => {
+  r.post(`${I}/catalogo-base`, requireAdmin, h((req, res) => {
     res.json(inv.importCatalog(require('../../data-seed/catalogo-base.json'), { userId: req.user.id }));
   }));
-  r.put(`${I}/insumos/:id`, requireOwner, h((req, res) => res.json(inv.updateInsumo(req.params.id, req.body))));
-  r.post(`${I}/insumos/merge`, requireOwner, h((req, res) => res.json(inv.mergeInsumos(req.body.survivor_id, req.body.ids))));
+  r.put(`${I}/insumos/:id`, requireAdmin, h((req, res) => res.json(inv.updateInsumo(req.params.id, req.body))));
+  r.post(`${I}/insumos/merge`, requireAdmin, h((req, res) => res.json(inv.mergeInsumos(req.body.survivor_id, req.body.ids))));
 
-  r.get(`${I}/proveedores`, requireOwner, (req, res) => res.json(db.prepare(
+  r.get(`${I}/proveedores`, requireAdmin, (req, res) => res.json(db.prepare(
     `SELECT p.*, (SELECT COUNT(*) FROM compras c WHERE c.proveedor_id = p.id) compras FROM proveedores p ORDER BY p.activo DESC, p.nombre`).all()));
-  r.post(`${I}/proveedores`, requireOwner, h((req, res) => {
+  r.post(`${I}/proveedores`, requireAdmin, h((req, res) => {
     const p = inv.findOrCreateProveedor(req.body.nombre);
     if (!p) throw inv.fail('Falta el nombre');
     if (req.body.notas !== undefined) db.prepare('UPDATE proveedores SET notas = ? WHERE id = ?').run(String(req.body.notas).trim() || null, p.id);
     res.json({ ok: true, id: p.id });
   }));
-  r.put(`${I}/proveedores/:id`, requireOwner, h((req, res) => {
+  r.put(`${I}/proveedores/:id`, requireAdmin, h((req, res) => {
     const p = db.prepare('SELECT * FROM proveedores WHERE id = ?').get(Number(req.params.id));
     if (!p) throw inv.fail('No encontrado', 404);
     const { normalize } = require('../../public/compra/normalize');
@@ -243,13 +243,13 @@ function staffRoutes(r) {
   }));
 
   // ---- settings: category mapping, alert thresholds -----------------------
-  r.get(`${I}/ajustes`, requireOwner, (req, res) => {
+  r.get(`${I}/ajustes`, requireAdmin, (req, res) => {
     const loc = Number(req.query.location);
     if (!own(req, loc)) return res.status(403).json({ error: 'Sucursal inválida' });
     res.json({ config: inv.config(), mapa: inv.categoryMap(loc), categorias: inv.CATEGORIAS,
       costCategories: db.prepare('SELECT id, name FROM variable_cost_categories WHERE location_id = ? AND active = 1 ORDER BY position').all(loc) });
   });
-  r.put(`${I}/ajustes`, requireOwner, h((req, res) => {
+  r.put(`${I}/ajustes`, requireAdmin, h((req, res) => {
     const b = req.body;
     if (b.alerta_pct !== undefined || b.alerta_n !== undefined) {
       const cur = inv.config();
@@ -266,30 +266,34 @@ function staffRoutes(r) {
   }));
 
   // ---- phone access links -------------------------------------------------
-  const listLinks = () => db.prepare(
+  const { gerenteInScope } = require('./gerente');
+  const listLinks = req => db.prepare(
     `SELECT k.id, k.gerente_id, g.name gerente, k.created_at, k.last_seen_at FROM gerente_links k
-       JOIN gerentes g ON g.id = k.gerente_id WHERE k.active = 1 ORDER BY g.name, k.id`).all();
-  r.get(`${I}/links`, requireOwner, (req, res) => res.json(listLinks()));
-  r.post(`${I}/links`, requireOwner, h((req, res) => {
+       JOIN gerentes g ON g.id = k.gerente_id WHERE k.active = 1 ORDER BY g.name, k.id`).all()
+    .filter(k => gerenteInScope(req, k.gerente_id));
+  r.get(`${I}/links`, requireAdmin, (req, res) => res.json(listLinks(req)));
+  r.post(`${I}/links`, requireAdmin, h((req, res) => {
     const g = db.prepare('SELECT id FROM gerentes WHERE id = ? AND active = 1').get(Number(req.body.gerente_id));
-    if (!g) throw inv.fail('Gerente no encontrado', 404);
+    if (!g || !gerenteInScope(req, g.id)) throw inv.fail('Gerente no encontrado', 404);
     const token = crypto.randomBytes(24).toString('hex');
     db.prepare('INSERT INTO gerente_links (gerente_id, token_hash) VALUES (?,?)').run(g.id, sha(token));
     const base = process.env.BASE_URL || `${req.protocol}://${req.get('host')}`;
     // Shown once: only the hash is stored, so it can't be displayed again.
-    res.json({ ok: true, url: `${base}/compra/?k=${token}`, links: listLinks() });
+    res.json({ ok: true, url: `${base}/compra/?k=${token}`, links: listLinks(req) });
   }));
-  r.delete(`${I}/links/:id`, requireOwner, (req, res) => {
+  r.delete(`${I}/links/:id`, requireAdmin, (req, res) => {
+    const k = db.prepare('SELECT gerente_id FROM gerente_links WHERE id = ?').get(Number(req.params.id));
+    if (!k || !gerenteInScope(req, k.gerente_id)) return res.status(404).json({ error: 'No encontrado' });
     db.prepare('UPDATE gerente_links SET active = 0 WHERE id = ?').run(Number(req.params.id));
-    res.json({ ok: true, links: listLinks() });
+    res.json({ ok: true, links: listLinks(req) });
   });
 
   // ---- analytics ----------------------------------------------------------
-  r.get(`${I}/resumen`, requireOwner, (req, res) => {
+  r.get(`${I}/resumen`, requireAdmin, (req, res) => {
     const f = filters(req);
     res.json({ filtros: { from: f.from, to: f.to }, ...inv.gastoPorInsumo(f), ...inv.alertas(f) });
   });
-  r.get(`${I}/precio`, requireOwner, h((req, res) => {
+  r.get(`${I}/precio`, requireAdmin, h((req, res) => {
     const insumo = inv.resolveInsumo(req.query.insumo);
     if (!insumo) throw inv.fail('Insumo no encontrado', 404);
     const f = { ...filters(req), categoria: null, insumoId: insumo.id };
@@ -297,20 +301,20 @@ function staffRoutes(r) {
       serie: inv.precioSerie(f), proveedores: inv.proveedoresCompare({ ...f, proveedorId: null }) });
   }));
 
-  r.get(`${I}/compras`, requireOwner, (req, res) => {
+  r.get(`${I}/compras`, requireAdmin, (req, res) => {
     const f = filters(req);
     if (!f.locationIds.length) return res.json([]);
     res.json(db.prepare(
       `SELECT id FROM compras WHERE location_id IN (${f.locationIds.map(() => '?').join(',')}) AND fecha BETWEEN ? AND ?
         ORDER BY fecha DESC, id DESC LIMIT 300`).all(...f.locationIds, f.from, f.to).map(x => inv.compraFull(x.id)));
   });
-  r.get(`${I}/compras/:id`, requireOwner, h((req, res) => {
+  r.get(`${I}/compras/:id`, requireAdmin, h((req, res) => {
     const c = inv.compraFull(req.params.id);
     if (!c || !own(req, c.location_id)) throw inv.fail('No encontrada', 404);
     res.json(c);
   }));
   // Voids a mistaken capture: the purchase, its lines and their cost rows go together.
-  r.delete(`${I}/compras/:id`, requireOwner, h((req, res) => {
+  r.delete(`${I}/compras/:id`, requireAdmin, h((req, res) => {
     const c = db.prepare('SELECT id, location_id FROM compras WHERE id = ?').get(Number(req.params.id));
     if (!c || !own(req, c.location_id)) throw inv.fail('No encontrada', 404);
     inv.deleteCompra(c.id);
@@ -325,18 +329,18 @@ function staffRoutes(r) {
     return loc;
   };
   const locName = id => (db.prepare('SELECT name FROM locations WHERE id = ?').get(id) || {}).name || '';
-  r.get(`${I}/niveles`, requireOwner, h((req, res) => {
+  r.get(`${I}/niveles`, requireAdmin, h((req, res) => {
     const loc = oneLoc(req);
     const zonas = db.prepare('SELECT DISTINCT zona FROM insumo_niveles WHERE zona IS NOT NULL ORDER BY zona').all().map(z => z.zona);
     res.json({ insumos: stock.niveles(loc), zonas });
   }));
-  r.put(`${I}/niveles`, requireOwner, h((req, res) => res.json({ insumos: stock.saveNiveles(oneLoc(req), req.body.rows) })));
-  r.get(`${I}/faltantes`, requireOwner, h((req, res) => {
+  r.put(`${I}/niveles`, requireAdmin, h((req, res) => res.json({ insumos: stock.saveNiveles(oneLoc(req), req.body.rows) })));
+  r.get(`${I}/faltantes`, requireAdmin, h((req, res) => {
     const loc = oneLoc(req);
     const f = stock.faltantes(loc, { prices: true });
     res.json({ ...f, texto: stock.textoLista(locName(loc), f), historial: stock.historial(loc, 20) });
   }));
-  r.get(`${I}/conteos/:id`, requireOwner, h((req, res) => res.json(stock.conteoDetalle(oneLoc(req), req.params.id))));
+  r.get(`${I}/conteos/:id`, requireAdmin, h((req, res) => res.json(stock.conteoDetalle(oneLoc(req), req.params.id))));
 
   // ---- cost charts --------------------------------------------------------
   r.get('/costs/composition', requireOwner, h((req, res) => {

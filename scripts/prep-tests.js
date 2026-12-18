@@ -167,6 +167,32 @@ const q1 = (sql, ...a) => db.prepare(sql).get(...a);
   r = await owner('GET', `/prep/history?location=${MTY}`);
   chk('history shows the scores next to the listo', 3, r.json.rows.find(x => x.item === 'Pico de gallo' && x.done).sabor);
 
+  console.log('== Logs sections: every admin user (managers: own sucursales only) ==');
+  const mgrRes = await owner('POST', '/users', { email: 'm@t.mx', name: 'Mara', password: 'password123', locationIds: [MTY] });
+  chk('manager created', 200, mgrRes.status);
+  const mgr = client();
+  chk('manager login', 200, (await mgr('POST', '/login', { email: 'm@t.mx', password: 'password123' })).status);
+  r = await mgr('GET', '/prep/status?location=all');
+  chk('SOTA status: only MTY', [MTY], r.json.sucursales.map(x => x.id));
+  chk('SOTA history TRC refused (empty)', 0, (await mgr('GET', `/prep/history?location=${TRC}`)).json.rows.length);
+  chk('SOTA cutoffs TRC refused', 403, (await mgr('PUT', '/prep/cutoffs', { location_id: TRC, grupos: { Bases: '10:00' } })).status);
+  chk('SOTA merma MTY ok', 200, (await mgr('GET', `/prep/merma?location=${MTY}`)).status);
+  chk('Inventario niveles MTY ok, TRC refused', [200, 403],
+    [(await mgr('GET', `/inventario/niveles?location=${MTY}`)).status, (await mgr('GET', `/inventario/niveles?location=${TRC}`)).status]);
+  chk('Inventario catalog ok', 200, (await mgr('GET', '/inventario/insumos')).status);
+  r = await mgr('GET', '/gerente-admin/gerentes');
+  chk('gerentes: only MTY ones', ['Ana'], r.json.map(g => g.name));
+  const caroId = q1(`SELECT id FROM gerentes WHERE name = 'Caro'`).id, anaId = q1(`SELECT id FROM gerentes WHERE name = 'Ana'`).id;
+  chk('cannot edit a TRC gerente', 404, (await mgr('PUT', `/gerente-admin/gerentes/${caroId}`, { name: 'X' })).status);
+  await owner('PUT', `/gerente-admin/gerentes/${anaId}`, { location_ids: [MTY, TRC] });
+  await mgr('PUT', `/gerente-admin/gerentes/${anaId}`, { location_ids: [MTY], name: 'Ana López' });
+  chk('editing a shared gerente keeps the sucursal the manager can\'t see', [MTY, TRC].sort(),
+    db.prepare('SELECT location_id l FROM gerente_locations WHERE gerente_id = ? ORDER BY l').all(anaId).map(x => x.l));
+  chk('tablets: only MTY', [MTY], [...new Set((await mgr('GET', '/gerente-admin/tablets')).json.map(t => t.location_id))]);
+  chk('apertura/cierre history TRC: empty', 0, (await mgr('GET', `/gerente-admin/history?location=${TRC}`)).json.length || 0);
+  chk('cost charts stay owner-only', 403, (await mgr('GET', `/costs/composition?location=${MTY}&days=7`)).status);
+  chk('other owner-only areas unchanged (users list)', 403, (await mgr('GET', '/users')).status);
+
   console.log('== money and home untouched ==');
   chk('no cost rows', costsBefore, q1('SELECT COUNT(*) c FROM oneoff_costs').c);
   chk('calc.summary identical', sumBefore, JSON.stringify(calc.summary(MTY, addDays(todayStr(), -7), todayStr())));

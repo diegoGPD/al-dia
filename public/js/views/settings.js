@@ -11,21 +11,6 @@
   registerRoute('settings', async () => {
     const parts = [`<h2 class="page-title">Settings</h2>`];
     if (isOwner()) {
-      parts.push(`<div class="card">
-        <div class="card-title">Vista de Gerente (tablet)</div>
-        <p class="hint">Gerentes y PINs, tablets registradas, checklists de apertura y cierre, e historial.</p>
-        <a class="btn primary" href="#/gerentes">Abrir administración de gerentes</a>
-      </div>`);
-      parts.push(`<div class="card">
-        <div class="card-title">Inventario</div>
-        <p class="hint">Catálogo de insumos, compras, precios por kg/litro/pieza, alertas y accesos de gerentes desde su teléfono.</p>
-        <a class="btn primary" href="#/inventario">Abrir Inventario</a>
-      </div>`);
-      parts.push(`<div class="card">
-        <div class="card-title">SOTA</div>
-        <p class="hint">Lo que cada sucursal prueba en la tablet (sabor, olfato, textura, apariencia): quién y a qué hora, lo que se tiró, lo que va tarde y las horas límite.</p>
-        <a class="btn primary" href="#/prep">Abrir SOTA</a>
-      </div>`);
       const cats = await api(`/categories?${qLoc()}`);
       parts.push(categoriesSection(cats));
       parts.push(await loyaltySection());

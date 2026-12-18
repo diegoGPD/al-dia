@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const bcrypt = require('bcryptjs');
 const { db, DATA_DIR } = require('../db');
-const { requireOwner, signToken, verifyToken, parseCookies } = require('../auth');
+const { requireOwner, requireAdmin, signToken, verifyToken, parseCookies } = require('../auth');
 const { num } = require('../lib/parse');
 const { todayStr, addDays, badDate } = require('../lib/dates');
 const loyalty = require('../loyalty/state');
@@ -320,11 +320,14 @@ function staffRoutes(r) {
   const A = '/gerente-admin';
 
   // ---- gerentes -----------------------------------------------------------
-  const listGerentes = () => db.prepare('SELECT id, name, active, created_at FROM gerentes ORDER BY active DESC, name').all()
-    .map(g => ({ ...g, location_ids: db.prepare(
-      'SELECT location_id FROM gerente_locations WHERE gerente_id = ?').all(g.id).map(x => x.location_id) }));
+  const locsOf = id => db.prepare('SELECT location_id FROM gerente_locations WHERE gerente_id = ?').all(id).map(x => x.location_id);
+  // A manager sees and edits only gerentes of their own sucursales; the owner sees everyone.
+  const inScope = (req, gerenteId) => req.user.role === 'owner' || locsOf(gerenteId).some(l => own(req, l));
+  const listGerentes = req => db.prepare('SELECT id, name, active, created_at FROM gerentes ORDER BY active DESC, name').all()
+    .filter(g => inScope(req, g.id))
+    .map(g => ({ ...g, location_ids: locsOf(g.id).filter(l => req.user.role === 'owner' || own(req, l)) }));
 
-  r.get(`${A}/gerentes`, requireOwner, (req, res) => res.json(listGerentes()));
+  r.get(`${A}/gerentes`, requireAdmin, (req, res) => res.json(listGerentes(req)));
 
   // A PIN identifies a person on the tablet, so two people sharing a location
   // can never have the same one.
@@ -342,7 +345,7 @@ function staffRoutes(r) {
     ids.forEach(id => ins.run(gerenteId, id));
   }
 
-  r.post(`${A}/gerentes`, requireOwner, (req, res) => {
+  r.post(`${A}/gerentes`, requireAdmin, (req, res) => {
     const name = String(req.body.name || '').trim();
     const pin = String(req.body.pin || '');
     const locs = (req.body.location_ids || []).map(Number).filter(id => own(req, id));
@@ -353,16 +356,18 @@ function staffRoutes(r) {
     const id = Number(db.prepare('INSERT INTO gerentes (name, pin_hash) VALUES (?,?)')
       .run(name, bcrypt.hashSync(pin, 8)).lastInsertRowid);
     setLocations(id, locs);
-    res.json({ ok: true, gerentes: listGerentes() });
+    res.json({ ok: true, gerentes: listGerentes(req) });
   });
 
-  r.put(`${A}/gerentes/:id`, requireOwner, (req, res) => {
+  r.put(`${A}/gerentes/:id`, requireAdmin, (req, res) => {
     const gte = db.prepare('SELECT * FROM gerentes WHERE id = ?').get(Number(req.params.id));
-    if (!gte) return res.status(404).json({ error: 'No encontrado' });
+    if (!gte || !inScope(req, gte.id)) return res.status(404).json({ error: 'No encontrado' });
     const b = req.body;
+    // Sucursales outside this user's reach are kept as they are.
+    const keep = locsOf(gte.id).filter(l => !own(req, l));
     const locs = Array.isArray(b.location_ids)
-      ? b.location_ids.map(Number).filter(id => own(req, id))
-      : db.prepare('SELECT location_id FROM gerente_locations WHERE gerente_id = ?').all(gte.id).map(x => x.location_id);
+      ? [...new Set([...b.location_ids.map(Number).filter(id => own(req, id)), ...keep])]
+      : locsOf(gte.id);
     if (!locs.length) return res.status(400).json({ error: 'Elige al menos una sucursal.' });
     let hash = gte.pin_hash;
     if (b.pin !== undefined && b.pin !== '') {
@@ -374,7 +379,7 @@ function staffRoutes(r) {
       .run(b.name !== undefined ? String(b.name).trim() || gte.name : gte.name, hash,
         b.active !== undefined ? (b.active ? 1 : 0) : gte.active, gte.id);
     setLocations(gte.id, locs);
-    res.json({ ok: true, gerentes: listGerentes() });
+    res.json({ ok: true, gerentes: listGerentes(req) });
   });
 
   // ---- tablets ------------------------------------------------------------
@@ -383,10 +388,10 @@ function staffRoutes(r) {
        FROM tablets t JOIN locations l ON l.id = t.location_id WHERE t.active = 1 ORDER BY t.id`).all()
     .filter(t => own(req, t.location_id));
 
-  r.get(`${A}/tablets`, requireOwner, (req, res) => res.json(listTablets(req)));
+  r.get(`${A}/tablets`, requireAdmin, (req, res) => res.json(listTablets(req)));
 
   // Run ON the tablet by the owner: it plants the device cookie in that browser.
-  r.post(`${A}/tablets/register`, requireOwner, (req, res) => {
+  r.post(`${A}/tablets/register`, requireAdmin, (req, res) => {
     const loc = Number(req.body.location_id);
     if (!own(req, loc)) return res.status(403).json({ error: 'Sucursal inválida.' });
     const token = crypto.randomBytes(32).toString('hex');
@@ -398,7 +403,7 @@ function staffRoutes(r) {
     res.json({ ok: true });
   });
 
-  r.delete(`${A}/tablets/:id`, requireOwner, (req, res) => {
+  r.delete(`${A}/tablets/:id`, requireAdmin, (req, res) => {
     const t = db.prepare('SELECT * FROM tablets WHERE id = ?').get(Number(req.params.id));
     if (!t || !own(req, t.location_id)) return res.status(404).json({ error: 'No encontrada' });
     db.prepare('UPDATE tablets SET active = 0 WHERE id = ?').run(t.id);
@@ -418,13 +423,13 @@ function staffRoutes(r) {
   };
   const sendTpl = (req, res, tpl) => res.json(cl.templateFull(tpl.location_id, tpl.type, { includeInactive: true }));
 
-  r.get(`${A}/template`, requireOwner, (req, res) => {
+  r.get(`${A}/template`, requireAdmin, (req, res) => {
     const loc = Number(req.query.location);
     if (!own(req, loc) || !cl.TYPES.includes(req.query.type)) return res.status(400).json({ error: 'Parámetros inválidos' });
     res.json(cl.templateFull(loc, req.query.type, { includeInactive: true }));
   });
 
-  r.put(`${A}/template/:id`, requireOwner, (req, res) => {
+  r.put(`${A}/template/:id`, requireAdmin, (req, res) => {
     const t = tplOf(req, req.params.id);
     if (!t) return res.status(404).json({ error: 'No encontrado' });
     const v = (k) => req.body[k] !== undefined ? (String(req.body[k]).trim() || null) : t[k];
@@ -433,7 +438,7 @@ function staffRoutes(r) {
     sendTpl(req, res, t);
   });
 
-  r.post(`${A}/sections`, requireOwner, (req, res) => {
+  r.post(`${A}/sections`, requireAdmin, (req, res) => {
     const t = tplOf(req, req.body.template_id);
     const title = String(req.body.title || '').trim();
     if (!t || !title) return res.status(400).json({ error: 'Falta el título de la sección.' });
@@ -443,7 +448,7 @@ function staffRoutes(r) {
     sendTpl(req, res, t);
   });
 
-  r.put(`${A}/sections/:id`, requireOwner, (req, res) => {
+  r.put(`${A}/sections/:id`, requireAdmin, (req, res) => {
     const s = secOf(req, req.params.id);
     if (!s) return res.status(404).json({ error: 'No encontrada' });
     const b = req.body;
@@ -454,7 +459,7 @@ function staffRoutes(r) {
     sendTpl(req, res, tplOf(req, s.template_id));
   });
 
-  r.post(`${A}/items`, requireOwner, (req, res) => {
+  r.post(`${A}/items`, requireAdmin, (req, res) => {
     const s = secOf(req, req.body.section_id);
     const text = String(req.body.text || '').trim();
     if (!s || !text) return res.status(400).json({ error: 'Falta el texto de la actividad.' });
@@ -464,7 +469,7 @@ function staffRoutes(r) {
     sendTpl(req, res, tplOf(req, s.template_id));
   });
 
-  r.put(`${A}/items/:id`, requireOwner, (req, res) => {
+  r.put(`${A}/items/:id`, requireAdmin, (req, res) => {
     const it = db.prepare('SELECT * FROM checklist_items WHERE id = ?').get(Number(req.params.id));
     const s = it && secOf(req, it.section_id);
     if (!s) return res.status(404).json({ error: 'No encontrada' });
@@ -478,14 +483,14 @@ function staffRoutes(r) {
 
   // Bulk paste. GET returns the prepared list for this type from the repo
   // (data-seed/checklist-<type>.txt), so the owner reviews it before applying.
-  r.get(`${A}/template/:id/import`, requireOwner, (req, res) => {
+  r.get(`${A}/template/:id/import`, requireAdmin, (req, res) => {
     const t = tplOf(req, req.params.id);
     if (!t) return res.status(404).json({ error: 'No encontrado' });
     const fs = require('node:fs'), path = require('node:path');
     const file = path.join(__dirname, '..', '..', 'data-seed', `checklist-${t.type}.txt`);
     res.json({ text: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '' });
   });
-  r.post(`${A}/template/:id/import`, requireOwner, (req, res) => {
+  r.post(`${A}/template/:id/import`, requireAdmin, (req, res) => {
     const t = tplOf(req, req.params.id);
     if (!t) return res.status(404).json({ error: 'No encontrado' });
     const text = String(req.body.text || '');
@@ -495,7 +500,7 @@ function staffRoutes(r) {
   });
 
   // New order = the list of ids as the admin arranged them.
-  r.post(`${A}/reorder`, requireOwner, (req, res) => {
+  r.post(`${A}/reorder`, requireAdmin, (req, res) => {
     const ids = (req.body.ids || []).map(Number);
     let tpl = null;
     if (req.body.kind === 'sections') {
@@ -514,7 +519,7 @@ function staffRoutes(r) {
   });
 
   // ---- history ------------------------------------------------------------
-  r.get(`${A}/history`, requireOwner, (req, res) => {
+  r.get(`${A}/history`, requireAdmin, (req, res) => {
     const q = req.query;
     const locs = q.location ? [Number(q.location)].filter(id => own(req, id)) : req.user.locationIds;
     res.json(cl.history({ locationIds: locs,
@@ -522,17 +527,22 @@ function staffRoutes(r) {
       type: q.type, gerenteId: q.gerente ? Number(q.gerente) : null }));
   });
 
-  r.get(`${A}/run/:id`, requireOwner, (req, res) => {
+  r.get(`${A}/run/:id`, requireAdmin, (req, res) => {
     const run = cl.runFull(Number(req.params.id));
     if (!run || !own(req, run.location_id)) return res.status(404).json({ error: 'No encontrado' });
     res.json(run);
   });
 
-  r.get(`${A}/missing`, requireOwner, (req, res) => {
+  r.get(`${A}/missing`, requireAdmin, (req, res) => {
     const loc = Number(req.query.location);
     if (!own(req, loc)) return res.status(403).json({ error: 'Sucursal inválida.' });
     res.json(cl.missing(loc));
   });
 }
 
-module.exports = { publicRoutes, staffRoutes, tabletFrom, requireGerente };
+// For other modules (phone links): may this admin user manage this gerente?
+const gerenteInScope = (req, gerenteId) => req.user.role === 'owner' ||
+  db.prepare('SELECT location_id FROM gerente_locations WHERE gerente_id = ?').all(Number(gerenteId))
+    .some(x => req.user.locationIds.includes(x.location_id));
+
+module.exports = { publicRoutes, staffRoutes, tabletFrom, requireGerente, gerenteInScope };

@@ -81,6 +81,13 @@ function requireAuth(req, res, next) {
   next();
 }
 
+// Any admin-panel user (owner or manager). Managers only ever reach their own
+// sucursales: every route behind this still checks req.user.locationIds.
+function requireAdmin(req, res, next) {
+  if (!['owner', 'manager'].includes(req.user.role)) return res.status(403).json({ error: 'Admin access required' });
+  next();
+}
+
 function requireOwner(req, res, next) {
   if (req.user.role !== 'owner') return res.status(403).json({ error: 'Owner access required' });
   next();
@@ -112,5 +119,5 @@ function verifyToken(token) {
   } catch { return null; }
 }
 
-module.exports = { setSession, clearSession, requireAuth, requireOwner, checkLocation,
+module.exports = { setSession, clearSession, requireAuth, requireOwner, requireAdmin, checkLocation,
   signToken, verifyToken, parseCookies };

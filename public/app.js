@@ -80,6 +80,7 @@ const App = (() => {
     { route: 'log', icon: '✏️', label: 'Log' },
     { route: 'breakdown', icon: '🧾', label: 'Costs' },
     { route: 'schedule', icon: '👥', label: 'Team' },
+    { route: 'logs', icon: '🗂️', label: 'Logs' },
     { route: 'settings', icon: '⚙️', label: 'Settings' }
   ];
   const LOG_ROUTES = ['log', 'log-revenue', 'log-costs', 'oneoff', 'recurring'];
@@ -101,7 +102,8 @@ const App = (() => {
     <nav class="bottombar">
       ${NAV_ITEMS.map(n => {
         const isActive = n.route === active || (n.route === 'log' && LOG_ROUTES.includes(active)) ||
-          (n.route === 'breakdown' && active === 'accounts');
+          (n.route === 'breakdown' && active === 'accounts') ||
+          (n.route === 'logs' && ['inventario', 'prep', 'gerentes'].includes(active));
         return `<a href="#/${n.route}" class="nav-item ${isActive ? 'active' : ''}">
           <span class="nav-icon">${n.icon}</span><span>${n.label}</span></a>`;
       }).join('')}
