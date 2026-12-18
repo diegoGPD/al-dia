@@ -476,27 +476,39 @@
   const cutoffAt = (date, hhmm) => Date.parse(`${date}T${hhmm}:00Z`) - TZ_OFFSET_H * 3600e3;
   const hhmmOf = sql => sql ? new Date(sql.replace(' ', 'T') + 'Z').toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : '';
 
-  // The server's board for today + the taps not yet sent.
+  // The server's board for today + the taps not yet sent. SOTA runs 3 rondas
+  // a day; the screen shows one ronda at a time (the current one unless the
+  // gerente picks another).
+  let prepRonda = null, prepRondaDate = null;
   function prepView() {
     const b = LS.get(PREP_BOARD);
-    if (!b) return null;
+    if (!b || !b.rondas) return null;
     const today = businessDate();
     const fresh = b.date === today;
-    const local = {};
-    for (const op of prepQueue()) if (op.date === today) local[op.item_id] = op;
     const now = Date.now();
-    const items = b.items.map(it => {
-      const op = local[it.id];
-      const thrownOp = op && op.review && op.review.fraccion;
-      const done = op ? (op.done && !thrownOp) : (fresh && it.done);
-      const at = op ? (op.done ? new Date(op.device_ts).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : null) : (done ? hhmmOf(it.at) : null);
-      const quien = op ? (op.done ? op.name : null) : (done ? it.quien : null);
-      const tarde = !done && !!it.limite && now >= cutoffAt(today, it.limite);
-      const tirado = thrownOp ? { fraccion: op.review.fraccion } : (op ? null : (fresh ? it.tirado : null));
-      return { ...it, done, at, quien, tarde, tirado, pending: !!op };
+    const current = (b.rondas.find(r => now < cutoffAt(today, r.hasta)) || { n: 3 }).n;
+    if (prepRondaDate !== today) { prepRonda = null; prepRondaDate = today; }
+    const sel = prepRonda || current;
+    const local = {};
+    for (const op of prepQueue()) if (op.date === today) local[`${op.ronda || 1}|${op.item_id}`] = op;
+    const rondas = b.rondas.map(r => {
+      const vencida = now >= cutoffAt(today, r.hasta);
+      const items = r.items.map(it => {
+        const op = local[`${r.n}|${it.id}`];
+        const thrownOp = op && op.review && op.review.fraccion;
+        const done = op ? (op.done && !thrownOp) : (fresh && it.done);
+        const at = op ? (done ? new Date(op.device_ts).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : null) : (done ? hhmmOf(it.at) : null);
+        const quien = op ? (done ? op.name : null) : (done ? it.quien : null);
+        const tirado = thrownOp ? { fraccion: op.review.fraccion } : (op ? null : (fresh ? it.tirado : null));
+        return { ...it, limite: r.hasta, done, at, quien, tarde: !done && vencida, tirado, pending: !!op };
+      });
+      return { n: r.n, hasta: r.hasta, vencida, items, listos: items.filter(i => i.done).length, total: items.length, tarde: items.filter(i => i.tarde) };
     });
-    return { items, grupos: b.grupos, listos: items.filter(i => i.done).length, total: items.length, tarde: items.filter(i => i.tarde) };
+    const cur = rondas[sel - 1];
+    return { rondas, current, sel, items: cur.items, grupos: b.grupos, listos: cur.listos, total: cur.total, tarde: cur.tarde,
+      tardeTodas: rondas.filter(r => r.tarde.length) };
   }
+
 
   // ---- quality review before "listo" (drawn images, no text needed) ----
   const ASPECTOS = [['sabor', 'Sabor'], ['olfato', 'Olfato'], ['textura', 'Textura'], ['apariencia', 'Apariencia']];
@@ -535,7 +547,7 @@
     }
     return `<div class="rv">
       <button class="btn small back" data-act="rvCancel">← Volver</button>
-      <div class="rv-title"><div><b>${esc(it.nombre)}</b><span>Prueba y califica las 4 cosas</span></div></div>
+      <div class="rv-title"><div><b>${esc(it.nombre)}</b><span>Ronda ${rv.ronda} · prueba y califica las 4 cosas</span></div></div>
       ${ASPECTOS.map(([k, label]) => `<div class="rv-row"><div class="rv-label">${label}</div>
         <div class="rv-faces">${NOTAS.map(([n, name, color]) => `<button class="rv-face ${rv.scores[k] === n ? 'on' : rv.scores[k] ? 'off' : ''}"
           data-act="rvRate" data-k="${k}" data-n="${n}" style="--c:${color}">${face(n, color)}<span>${name}</span></button>`).join('')}</div></div>`).join('')}
@@ -547,7 +559,7 @@
   function queueReview(it, extra) {
     const q = prepQueue();
     q.push({ client_uid: uid(), item_id: it.id, done: true, date: businessDate(), device_ts: new Date().toISOString(),
-      token: S.session.token, name: S.session.name, review: { ...S.p.review.scores, ...extra } });
+      ronda: S.p.review.ronda, token: S.session.token, name: S.session.name, review: { ...S.p.review.scores, ...extra } });
     LS.set(PREP_OUT, q);
     S.p.review = null; render(); window.scrollTo(0, S.p.scrollY || 0);
     prepSync();
@@ -579,7 +591,7 @@
       for (const token of tokens) {
         const batch = q.filter(o => o.token === token);
         const body = { device_now: new Date().toISOString(),
-          marks: batch.map(({ client_uid, item_id, done, date, device_ts }) => ({ client_uid, item_id, done, date, device_ts })) };
+          marks: batch.map(({ client_uid, item_id, done, date, device_ts, ronda, review }) => ({ client_uid, item_id, done, date, device_ts, ronda, review })) };
         let r;
         try { r = await api('POST', '/g/prep/marks', body, token); }
         catch (e) {
@@ -605,16 +617,29 @@
     (S.online ? prepLoad() : Promise.resolve()).then(() => { if ((S.view === 'prep' && !prepArm) || S.view === 'home') render(); });
   }, 60e3);
 
+  // A tablet left open for days keeps old code in memory: every 5 minutes, on
+  // the home screen, ask the server for its version and reload if it changed.
+  // Nothing is lost: drafts and queued marks live in localStorage.
+  setInterval(async () => {
+    if (S.view !== 'home' || !S.online || !S.build) return;
+    try { const b = await api('GET', '/g/boot'); if (b.build && b.build !== S.build && S.view === 'home') location.reload(); }
+    catch { /* offline: try later */ }
+  }, 5 * 60e3);
+
   function prepHomeAlert() {
     const v = prepView();
-    if (!v || !v.tarde.length) return '';
-    const names = v.tarde.slice(0, 4).map(i => esc(i.nombre)).join(', ') + (v.tarde.length > 4 ? ` y ${v.tarde.length - 4} más` : '');
-    return `<button class="prep-alert" data-act="goPrep">⚠️ Ya pasó la hora y falta probar: <b>${names}</b><span>Toca aquí</span></button>`;
+    if (!v || !v.tardeTodas.length) return '';
+    const r = v.tardeTodas[v.tardeTodas.length - 1];          // the latest ronda that's behind
+    const names = r.tarde.slice(0, 4).map(i => esc(i.nombre)).join(', ') + (r.tarde.length > 4 ? ` y ${r.tarde.length - 4} más` : '');
+    const others = v.tardeTodas.slice(0, -1).map(x => `Ronda ${x.n}: ${x.tarde.length}`).join(' · ');
+    return `<button class="prep-alert" data-act="goPrepLate" data-r="${r.n}">⚠️ Ya pasó la hora de la Ronda ${r.n} (${esc(r.hasta)}) y falta probar: <b>${names}</b>
+      ${others ? `<span>También falta: ${others}</span>` : ''}<span>Toca aquí</span></button>`;
   }
   function prepHomeLine() {
     const v = prepView();
-    if (!v) return 'Marca lo que ya está listo';
-    return `${v.listos} de ${v.total} probados`;
+    if (!v) return 'Probar y calificar';
+    const c = v.rondas[v.current - 1];
+    return `Ronda ${c.n}: ${c.listos} de ${c.total} probados`;
   }
 
   VIEWS.prep = () => {
@@ -632,13 +657,19 @@
       const sub = armed ? '¿Quitar? Toca otra vez'
         : i.done ? `✓ PROBADO${i.at ? ' · ' + esc(i.at) : ''}${i.quien ? ' · ' + esc(i.quien) : ''}`
         : i.tirado ? `Se tiró ${({ 0.25: '¼', 0.5: '½', 0.75: '¾', 1: 'todo' })[i.tirado.fraccion] || ''} · prueba la nueva tanda${i.tarde ? ' · ⚠️ tarde' : ''}`
-        : i.tarde ? `⚠️ Tarde (${esc(i.limite)})` : 'Toca para probar y calificar';
+        : i.tarde ? '⚠️ Tarde · toca para probar' : 'Toca para probar y calificar';
       return `<button class="prep-tile ${cls}" data-act="prepTap" data-id="${i.id}"><b>${esc(i.nombre)}</b><span>${sub}</span></button>`;
     };
+    const tabs = `<div class="prep-rondas">${v.rondas.map(r => {
+      const cls = [r.n === v.sel ? 'on' : '', r.listos === r.total ? 'ok' : r.tarde.length ? 'bad' : ''].join(' ');
+      return `<button class="prep-ronda ${cls}" data-act="prepRonda" data-r="${r.n}"><b>Ronda ${r.n}</b>
+        <span>hasta ${esc(r.hasta)}${r.n === v.current ? ' · ahora' : ''}</span><span>${r.listos === r.total ? '✓ completa' : `${r.listos} de ${r.total}`}</span></button>`;
+    }).join('')}</div>`;
     return `${backBtn()}
+      ${tabs}
       <div class="prep-head ${allDone ? 'ok' : v.tarde.length ? 'bad' : ''}">
-        <div class="prep-count">${v.listos} <small>de</small> ${v.total} <small>probados</small></div>
-        <div>${allDone ? '¡Todo probado!' : v.tarde.length ? `⚠️ ${v.tarde.length} ya ${v.tarde.length === 1 ? 'va' : 'van'} tarde` : 'Toca cada cosa para probarla'}</div>
+        <div class="prep-count"><small>Ronda ${v.sel}:</small> ${v.listos} <small>de</small> ${v.total} <small>probados</small></div>
+        <div>${allDone ? `¡Ronda ${v.sel} completa!` : v.tarde.length ? `⚠️ Ya pasó la hora (${esc(v.rondas[v.sel - 1].hasta)}): ${v.tarde.length} sin probar` : `Toca cada cosa para probarla · hasta ${esc(v.rondas[v.sel - 1].hasta)}`}</div>
       </div>
       ${v.grupos.map(g => `<div class="prep-group"><h3>${esc(g)}</h3>
         <div class="prep-grid">${v.items.filter(i => i.grupo === g).map(tile).join('')}</div></div>`).join('')}
@@ -655,6 +686,8 @@
     prepLoad().then(ok => { if (ok && S.view === 'home') render(); });
   };
   ACT.goPrep = () => { go('prep', { loading: true }); if (S.online) prepLoad().then(ok => { if (ok && S.view === 'prep' && !prepArm) render(); }); };
+  ACT.prepRonda = el => { prepRonda = Number(el.dataset.r); prepArm = null; render(); };
+  ACT.goPrepLate = el => { prepRonda = Number(el.dataset.r); ACT.goPrep(); };
   ACT.prepTap = el => {
     const id = Number(el.dataset.id);
     const v = prepView(); if (!v) return;
@@ -667,13 +700,13 @@
     clearTimeout(prepArmTimer); prepArm = null;
     if (!it.done) {                                        // not ready yet: taste and rate first
       S.p.scrollY = window.scrollY;
-      S.p.review = { item_id: id, scores: {}, step: 'rate' };
+      S.p.review = { item_id: id, scores: {}, step: 'rate', ronda: v.sel };
       render(); window.scrollTo(0, 0);
       return;
     }
     const q = prepQueue();                                 // 2nd tap on a green tile: undo
     q.push({ client_uid: uid(), item_id: id, done: false, date: businessDate(), device_ts: new Date().toISOString(),
-      token: S.session.token, name: S.session.name });
+      ronda: v.sel, token: S.session.token, name: S.session.name });
     LS.set(PREP_OUT, q);
     render();
     prepSync();
@@ -1300,7 +1333,7 @@
   async function start() {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/gerente/sw.js', { scope: '/gerente/' }).catch(() => {});
     tidy();
-    try { S.boot = await api('GET', '/g/boot'); if (S.boot.registered) LS.set('g.boot', S.boot); else LS.del('g.boot'); }
+    try { S.boot = await api('GET', '/g/boot'); if (S.boot.registered) LS.set('g.boot', S.boot); else LS.del('g.boot'); S.build = S.boot.build; }
     catch { S.boot = LS.get('g.boot'); }       // offline: use what this tablet already knows
     if (!S.boot) return go('dead');
     if (!S.boot.registered) return go('setup');

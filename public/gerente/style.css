@@ -197,3 +197,14 @@ video.cam { width: 100%; max-height: 52vh; background: #000; border-radius: 16px
 
 .inv-msg { margin: 12px 0; padding: 14px 16px; border-radius: 14px; background: #f1f8e9; border: 2px dashed #7cb342;
   font: 600 17px/1.5 -apple-system, system-ui, sans-serif; white-space: pre-wrap; word-break: break-word; user-select: all; }
+
+/* ---- SOTA: 3 rondas ---- */
+.prep-rondas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0 0; }
+.prep-ronda { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 6px; border-radius: 16px;
+  border: 3px solid #d6d6d6; background: #fff; color: #333; -webkit-tap-highlight-color: transparent; }
+.prep-ronda b { font-size: 22px; }
+.prep-ronda span { font-size: 14px; font-weight: 700; color: #666; }
+.prep-ronda.ok { border-color: #2e7d32; } .prep-ronda.ok span:last-child { color: #2e7d32; }
+.prep-ronda.bad { border-color: #c62828; } .prep-ronda.bad span:last-child { color: #c62828; }
+.prep-ronda.on { background: #233; color: #fff; border-color: #233; }
+.prep-ronda.on span { color: #e8e8e8 !important; }

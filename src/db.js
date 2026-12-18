@@ -1132,4 +1132,16 @@ CREATE TABLE IF NOT EXISTS prep_waste (
 );
 CREATE INDEX IF NOT EXISTS idx_prep_waste_day ON prep_waste(location_id, business_date);`);
 
+// ---- SOTA: 3 rondas a day (additive). Rows recorded before this have no
+// ronda and count as ronda 1.
+db.exec(`CREATE TABLE IF NOT EXISTS prep_rondas (
+  location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  n INTEGER NOT NULL CHECK (n BETWEEN 1 AND 3),
+  hasta TEXT NOT NULL,
+  PRIMARY KEY (location_id, n)
+);`);
+for (const t of ['prep_marks', 'prep_reviews', 'prep_waste']) {
+  if (!hasColumn(t, 'ronda')) db.exec(`ALTER TABLE ${t} ADD COLUMN ronda INTEGER`);
+}
+
 module.exports = { db, DATA_DIR, createLocation };

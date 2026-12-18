@@ -19,6 +19,14 @@ const cards = require('../money/cards');
 const TABLET_COOKIE = 'aldia_tablet';
 const RECEIPT_DIR = path.join(DATA_DIR, 'receipts');
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+// The tablet screen's version: a tablet left open for days compares this and
+// reloads itself (on its home screen) when a new deploy changes it.
+const BUILD = (() => {
+  try {
+    const dir = path.join(__dirname, '..', '..', 'public', 'gerente');
+    return sha(['app.js', 'style.css'].map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('|')).slice(0, 12);
+  } catch { return 'dev'; }
+})();
 const PIN_RE = /^\d{4}$/;
 const SESSION_HOURS = 16;          // a PIN session outlives one shift, not two
 
@@ -97,7 +105,7 @@ function publicRoutes(r) {
     db.prepare(`UPDATE tablets SET last_seen_at = datetime('now') WHERE id = ?`).run(tablet.id);
     res.json({ registered: true, tablet: { id: tablet.id, name: tablet.name },
       location: { id: tablet.location_id, name: tablet.location_name },
-      business_date: cl.businessDate(), now: new Date().toISOString() });
+      business_date: cl.businessDate(), now: new Date().toISOString(), build: BUILD });
   });
 
   r.post('/g/pin', requireTablet, (req, res) => {

@@ -40,28 +40,32 @@
   });
 
   function ahoraHtml(d) {
+    const pillOf = i => `<span class="pill" title="${i.done ? `${esc(i.quien)} ${hora(i.at)}` : ''}"
+      style="${i.done ? 'background:#e3f3e6;color:#1e6b34' : i.tarde ? 'background:#fde2dc;color:#b3261e;font-weight:700' : ''}">${i.done ? '✓' : i.tarde ? '⚠️' : '○'} ${esc(i.nombre)}${i.done ? ` · ${hora(i.at)}` : ''}</span>`;
     return d.sucursales.map(s => {
-      const tarde = s.items.filter(i => i.tarde), falta = s.items.filter(i => !i.done && !i.tarde);
-      const head = tarde.length ? `<span class="pill" style="background:#fde2dc;color:#b3261e">⚠️ ${tarde.length} tarde</span>`
-        : s.listos === s.total ? '<span class="pill" style="background:#e3f3e6;color:#1e6b34">Todo probado</span>' : '';
-      const groups = s.grupos.map(g => {
-        const its = s.items.filter(i => i.grupo === g);
-        return `<div style="margin-top:10px"><strong>${esc(g)}</strong> <span class="hint">${its.filter(i => i.done).length}/${its.length}</span>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${its.map(i => `<span class="pill" title="${i.done ? `${esc(i.quien)} ${hora(i.at)}` : `límite ${esc(i.limite || 'sin hora')}`}"
-            style="${i.done ? 'background:#e3f3e6;color:#1e6b34' : i.tarde ? 'background:#fde2dc;color:#b3261e;font-weight:700' : ''}">${i.done ? '✓' : i.tarde ? '⚠️' : '○'} ${esc(i.nombre)}${i.done ? ` · ${hora(i.at)}` : ''}</span>`).join('')}</div></div>`;
+      const rondas = s.rondas.map(r => {
+        const estado = r.listos === r.total ? '<span class="pill" style="background:#e3f3e6;color:#1e6b34">Completa</span>'
+          : r.atrasados ? `<span class="pill" style="background:#fde2dc;color:#b3261e">⚠️ ${r.atrasados} sin probar</span>`
+          : r.n === s.current ? '<span class="pill">En curso</span>' : '<span class="pill">Pendiente</span>';
+        const groups = s.grupos.map(g => {
+          const its = r.items.filter(i => i.grupo === g);
+          return `<div style="margin-top:8px"><strong>${esc(g)}</strong> <span class="hint">${its.filter(i => i.done).length}/${its.length}</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">${its.map(pillOf).join('')}</div></div>`;
+        }).join('');
+        return `<details style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px" ${r.n === s.current ? 'open' : ''}>
+          <summary style="cursor:pointer;display:flex;justify-content:space-between;gap:8px;align-items:center">
+            <span><strong>Ronda ${r.n}</strong> · hasta ${esc(r.hasta)} ${estado}</span><strong>${r.listos}/${r.total}</strong></summary>${groups}</details>`;
       }).join('');
       return `<div class="card">
-        <div class="be-row"><span><strong>${esc(s.name)}</strong> · ${dia(s.date)}</span><strong>${s.listos}/${s.total} probados</strong></div>
-        <div>${head}</div>
-        ${tarde.length ? `<p class="hint" style="color:#b3261e;margin:8px 0 0">Ya pasó la hora: ${tarde.map(i => `${esc(i.nombre)} (${esc(i.limite)})`).join(', ')}</p>` : ''}
-        ${!tarde.length && falta.length ? `<p class="hint" style="margin:8px 0 0">Pendientes, aún a tiempo: ${falta.length}</p>` : ''}
-        ${groups}</div>`;
+        <div class="be-row"><span><strong>${esc(s.name)}</strong> · ${dia(s.date)}</span><span class="hint">3 rondas al día</span></div>
+        ${rondas}</div>`;
     }).join('') || '<div class="card hint">Sin sucursales.</div>';
   }
 
+
   function historialHtml(h) {
     const locs = state.me.locations;
-    const filas = h.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>${hora(r.marked_at)}${r.offline ? ' 📴' : ''}</td>
+    const filas = h.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>R${r.ronda}</td><td>${hora(r.marked_at)}${r.offline ? ' 📴' : ''}</td>
       ${ui.loc === 'all' && locs.length > 1 ? `<td>${esc(r.sucursal)}</td>` : ''}
       <td>${esc(r.item)}</td><td class="hint">${esc(r.grupo)}</td>
       <td>${r.done ? '<span style="color:#1e6b34">✓ Probado</span>' : '<span style="color:#b3261e">↺ Quitado</span>'}</td><td>${esc(r.quien)}</td>
@@ -74,7 +78,7 @@
         <div class="row2"><label>Desde<input type="date" id="hFrom" value="${esc(ui.from)}"></label><label>Hasta<input type="date" id="hTo" value="${esc(ui.to)}"></label></div>
         <button class="btn primary" id="hApply">Aplicar</button></div>
       <div class="card" style="overflow-x:auto"><div class="card-title">${h.rows.length} marca${h.rows.length === 1 ? '' : 's'}</div>
-        ${h.rows.length ? `<table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Grupo</th><th>Acción</th><th>Quién</th><th>Calificación</th></tr></thead>
+        ${h.rows.length ? `<table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Ronda</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Grupo</th><th>Acción</th><th>Quién</th><th>Calificación</th></tr></thead>
           <tbody>${filas}</tbody></table><p class="hint">📴 = marcado sin internet (hora real de la tablet).</p>` : '<div class="hint">Nada en estas fechas.</div>'}</div>`;
   }
 
@@ -99,8 +103,8 @@
           <div class="list-right"><strong>${String(Math.round(x.insertos * 100) / 100)} insertos</strong><div class="hint">${x.veces} vez${x.veces === 1 ? '' : 'es'}</div></div></div>`).join('')
           : '<div class="hint">Nada tirado en estas fechas.</div>'}</div>
       ${m.rows.length ? `<div class="card" style="overflow-x:auto"><div class="card-title">Registro</div>
-        <table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Cuánto</th><th>Qué salió mal</th><th>Quién</th></tr></thead>
-        <tbody>${m.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>${hora(r.thrown_at)}${r.offline ? ' 📴' : ''}</td>${ui.loc === 'all' && locs.length > 1 ? `<td>${esc(r.sucursal)}</td>` : ''}
+        <table class="data-table" style="width:100%;font-size:14px"><thead><tr><th>Día</th><th>Ronda</th><th>Hora</th>${ui.loc === 'all' && locs.length > 1 ? '<th>Sucursal</th>' : ''}<th>Producto</th><th>Cuánto</th><th>Qué salió mal</th><th>Quién</th></tr></thead>
+        <tbody>${m.rows.map(r => `<tr><td>${dia(r.business_date)}</td><td>R${r.ronda}</td><td>${hora(r.thrown_at)}${r.offline ? ' 📴' : ''}</td>${ui.loc === 'all' && locs.length > 1 ? `<td>${esc(r.sucursal)}</td>` : ''}
           <td>${esc(r.item)}</td><td><strong>${FR[r.fraccion]}</strong> inserto</td><td style="color:#b3261e">${r.malos.join(', ')}</td><td>${esc(r.quien)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   }
 
@@ -109,18 +113,18 @@
     const it = g => d.items.filter(i => i.grupo === g);
     return `<div class="card">
         <label>Sucursal<select id="sLoc">${locs.map(l => `<option value="${l.id}" ${l.id === ui.setLoc ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
-        <p class="hint">Hora límite: si a esa hora algo no se ha probado, se pone en rojo en la tablet y aquí. Cada grupo tiene su hora; un producto puede tener la suya. Vacío en el grupo = sin alerta. El día empieza a las 5:00 am.</p>
+        <p class="hint">SOTA se hace 3 veces al día. Cada ronda tiene su hora límite: lo que no se haya probado a esa hora se pone en rojo en la tablet y aquí. El día empieza a las 5:00 am.</p>
+        <div class="row2" style="grid-template-columns:repeat(3,1fr)">${d.rondas.map(r => `<label>Ronda ${r.n} hasta<input type="time" class="s-ronda" data-n="${r.n}" value="${esc(r.hasta)}"></label>`).join('')}</div>
         <button class="btn primary" id="sSave">Guardar horarios</button></div>
       ${d.grupos.map(g => `<div class="card">
-        <div class="be-row"><strong>${esc(g)}</strong>
-          <label style="margin:0;display:flex;align-items:center;gap:8px">Hora límite <input type="time" class="s-grp" data-g="${esc(g)}" value="${esc(d.cutoffs.grupos[g] || '')}" style="width:130px"></label></div>
+        <div class="card-title">${esc(g)}</div>
         ${it(g).map(i => `<div class="list-row" style="${i.activo ? '' : 'opacity:.5'}">
           <div style="flex:1"><input class="s-name" data-id="${i.id}" value="${esc(i.nombre)}" style="max-width:240px">${i.activo ? '' : ' <span class="pill">Oculto</span>'}</div>
-          <label style="margin:0;display:flex;align-items:center;gap:6px" class="hint">Propia <input type="time" class="s-item" data-id="${i.id}" value="${esc(d.cutoffs.items[i.id] || '')}" style="width:120px"></label>
           <button class="btn tiny s-act" data-id="${i.id}" data-on="${i.activo ? 0 : 1}">${i.activo ? 'Ocultar' : 'Mostrar'}</button></div>`).join('')}
         <div class="list-row"><input class="s-new" data-g="${esc(g)}" placeholder="+ Agregar a ${esc(g)}…" style="flex:1"><button class="btn tiny s-add" data-g="${esc(g)}">Agregar</button></div>
       </div>`).join('')}`;
   }
+
 
   registerRoute('prep_bind', app => {
     app.querySelectorAll('.p-tab').forEach(b => b.onclick = () => { ui.tab = b.dataset.tab; render(); });
@@ -137,10 +141,8 @@
     if (sl) sl.onchange = () => { ui.setLoc = Number(sl.value); render(); };
     const ss = app.querySelector('#sSave');
     if (ss) ss.onclick = guard(async () => {
-      const grupos = {}, items = {};
-      app.querySelectorAll('.s-grp').forEach(i => { grupos[i.dataset.g] = i.value || null; });
-      app.querySelectorAll('.s-item').forEach(i => { items[i.dataset.id] = i.value; });
-      await api('/prep/cutoffs', { method: 'PUT', body: { location_id: ui.setLoc, grupos, items } });
+      const horas = [...app.querySelectorAll('.s-ronda')].sort((a, b) => a.dataset.n - b.dataset.n).map(i => i.value);
+      await api('/prep/rondas', { method: 'PUT', body: { location_id: ui.setLoc, horas } });
       toast('Horarios guardados'); render();
     });
     app.querySelectorAll('.s-name').forEach(inp => inp.onchange = guard(async () => {

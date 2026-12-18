@@ -63,8 +63,11 @@ function staffRoutes(r) {
     res.json({ from, to, ...prep.merma({ locationIds: locs(req), from: from <= to ? from : to, to: from <= to ? to : from }) });
   });
   r.get('/prep/settings', requireAdmin, (req, res) => {
-    try { res.json({ grupos: prep.GRUPOS, items: prep.items({ all: true }), cutoffs: prep.cutoffs(oneLoc(req)), default_cutoff: prep.DEFAULT_CUTOFF }); }
+    try { { const loc = oneLoc(req); res.json({ grupos: prep.GRUPOS, items: prep.items({ all: true }), rondas: prep.rondas(loc), default_cutoff: prep.DEFAULT_CUTOFF }); } }
     catch (e) { sendErr(res, e); }
+  });
+  r.put('/prep/rondas', requireAdmin, (req, res) => {
+    try { res.json(prep.saveRondas(oneLoc(req), req.body.horas)); } catch (e) { sendErr(res, e); }
   });
   r.put('/prep/cutoffs', requireAdmin, (req, res) => {
     try { res.json(prep.saveCutoffs(oneLoc(req), req.body)); } catch (e) { sendErr(res, e); }

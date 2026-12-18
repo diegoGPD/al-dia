@@ -78,35 +78,65 @@ function saveCutoffs(locationId, body) {
   });
   return cutoffs(locationId);
 }
+// ----------------------------------------------------------------- rondas --
+// SOTA is done 3 times a day. Ronda n runs from the previous ronda's hora
+// límite (or 5 am) to its own; after the last one, ronda 3 stays current.
+const RONDAS_DEFAULT = ['12:00', '16:00', '19:00'];
+function rondas(locationId) {
+  const set = Object.fromEntries(db.prepare('SELECT n, hasta FROM prep_rondas WHERE location_id = ?').all(locationId).map(r => [r.n, r.hasta]));
+  return [1, 2, 3].map(n => ({ n, hasta: set[n] || RONDAS_DEFAULT[n - 1] }));
+}
+function saveRondas(locationId, horas) {
+  if (!Array.isArray(horas) || horas.length !== 3) throw fail('Faltan las 3 horas.');
+  horas.forEach((h, i) => {
+    if (!HHMM.test(String(h))) throw fail(`Hora inválida en la ronda ${i + 1}.`);
+    if (String(h) < '05:00') throw fail('Las horas deben ser después de las 5:00 am (el día de trabajo empieza a las 5).');
+    if (i && String(h) <= String(horas[i - 1])) throw fail('Cada ronda debe terminar después de la anterior.');
+  });
+  tx(() => horas.forEach((h, i) => db.prepare(
+    `INSERT INTO prep_rondas (location_id, n, hasta) VALUES (?, ?, ?)
+     ON CONFLICT (location_id, n) DO UPDATE SET hasta = excluded.hasta`).run(locationId, i + 1, String(h))));
+  return rondas(locationId);
+}
+function rondaAt(locationId, date, ms) {
+  const r = rondas(locationId).find(x => ms < cutoffMs(date, x.hasta));
+  return r ? r.n : 3;
+}
+
 // 'HH:MM' on a business date (local) → epoch ms
 const cutoffMs = (date, hhmm) => Date.parse(`${date}T${hhmm}:00Z`) - TZ_OFFSET_H * 3600e3;
 
 // ------------------------------------------------------------------ state --
 // The day's board: each item with its latest mark, and whether it's late.
 function board(locationId, date = businessDate(), nowMs = Date.now()) {
-  const last = {};
+  const last = {}, thrown = {};
   for (const m of db.prepare(
-    `SELECT m.item_id, m.done, m.marked_at, m.offline, g.name gerente FROM prep_marks m LEFT JOIN gerentes g ON g.id = m.gerente_id
-      WHERE m.location_id = ? AND m.business_date = ? ORDER BY m.marked_at, m.id`).all(locationId, date)) last[m.item_id] = m;
-  const cut = cutoffs(locationId);
-  const today = date === businessDate(nowMs);
-  const thrown = {};
+    `SELECT m.item_id, COALESCE(m.ronda, 1) ronda, m.done, m.marked_at, m.offline, g.name gerente FROM prep_marks m
+       LEFT JOIN gerentes g ON g.id = m.gerente_id
+      WHERE m.location_id = ? AND m.business_date = ? ORDER BY m.marked_at, m.id`).all(locationId, date)) last[`${m.ronda}|${m.item_id}`] = m;
   for (const w of db.prepare(
-    `SELECT item_id, fraccion, thrown_at FROM prep_waste WHERE location_id = ? AND business_date = ? ORDER BY thrown_at`).all(locationId, date))
-    thrown[w.item_id] = w;
-  const list = items().map(it => {
-    const m = last[it.id];
-    const limite = it.id in cut.items ? cut.items[it.id] : cut.grupos[it.grupo];
-    const done = !!(m && m.done);
-    const tarde = !done && !!limite && (date < businessDate(nowMs) || (today && nowMs >= cutoffMs(date, limite)));
-    const w = thrown[it.id];
-    return { id: it.id, nombre: it.nombre, grupo: it.grupo, limite, done, tarde,
-      at: done ? m.marked_at : null, quien: done ? (m.gerente || '—') : null,
-      tirado: !done && w && (!m || w.thrown_at >= m.marked_at) ? { fraccion: w.fraccion, at: w.thrown_at } : null };
+    `SELECT item_id, COALESCE(ronda, 1) ronda, fraccion, thrown_at FROM prep_waste WHERE location_id = ? AND business_date = ? ORDER BY thrown_at`)
+    .all(locationId, date)) thrown[`${w.ronda}|${w.item_id}`] = w;
+  const today = date === businessDate(nowMs);
+  const past = date < businessDate(nowMs);
+  const its = items();
+  const current = today ? rondaAt(locationId, date, nowMs) : 3;
+  const rs = rondas(locationId).map(r => {
+    const vencida = past || (today && nowMs >= cutoffMs(date, r.hasta));
+    const list = its.map(it => {
+      const m = last[`${r.n}|${it.id}`], w = thrown[`${r.n}|${it.id}`];
+      const done = !!(m && m.done);
+      return { id: it.id, nombre: it.nombre, grupo: it.grupo, limite: r.hasta, done, tarde: !done && vencida,
+        at: done ? m.marked_at : null, quien: done ? (m.gerente || '—') : null,
+        tirado: !done && w && (!m || w.thrown_at >= m.marked_at) ? { fraccion: w.fraccion, at: w.thrown_at } : null };
+    });
+    return { n: r.n, hasta: r.hasta, vencida, items: list, total: list.length,
+      listos: list.filter(i => i.done).length, atrasados: list.filter(i => i.tarde).length };
   });
-  const tarde = list.filter(i => i.tarde);
-  return { date, today, total: list.length, listos: list.filter(i => i.done).length,
-    atrasados: tarde.length, items: list, grupos: GRUPOS.filter(g => list.some(i => i.grupo === g)) };
+  const cur = rs[current - 1];
+  // `items`, `listos`, `total` = the current ronda (what an older tablet screen reads).
+  return { date, today, current, rondas: rs, grupos: GRUPOS.filter(g => its.some(i => i.grupo === g)),
+    items: cur.items, total: cur.total, listos: cur.listos, atrasados: rs.reduce((a, r) => a + r.atrasados, 0) };
 }
 
 // ---------------------------------------------------------------- reviews --
@@ -163,20 +193,23 @@ function saveMarks(locationId, who, marks, deviceNow) {
         if (now - at > 2 * 864e5) at = now;
       }
       const devTs = m.device_ts ? String(m.device_ts).slice(0, 40) : null;
+      // The ronda the tablet was on; an older screen that doesn't send one gets
+      // the ronda its tap time falls in.
+      const ronda = [1, 2, 3].includes(Number(m.ronda)) ? Number(m.ronda) : rondaAt(locationId, date, at);
       if (rv) {
         const r = db.prepare(`INSERT INTO prep_reviews (location_id, item_id, business_date, sazon, sabor, olfato, textura, apariencia,
-            resultado, gerente_id, tablet_id, client_uid, reviewed_at, device_ts, offline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            resultado, gerente_id, tablet_id, client_uid, reviewed_at, device_ts, offline, ronda) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(locationId, it.id, date, rv.sabor, rv.sabor, rv.olfato, rv.textura, rv.apariencia, rv.resultado,
-            who.gerenteId || null, who.tabletId || null, uid, toSql(at), devTs, offline);
+            who.gerenteId || null, who.tabletId || null, uid, toSql(at), devTs, offline, ronda);
         if (rv.resultado === 'tirado') {
-          db.prepare(`INSERT INTO prep_waste (review_id, location_id, item_id, business_date, fraccion, gerente_id, thrown_at)
-            VALUES (?,?,?,?,?,?,?)`).run(r.lastInsertRowid, locationId, it.id, date, rv.fraccion, who.gerenteId || null, toSql(at));
+          db.prepare(`INSERT INTO prep_waste (review_id, location_id, item_id, business_date, fraccion, gerente_id, thrown_at, ronda)
+            VALUES (?,?,?,?,?,?,?,?)`).run(r.lastInsertRowid, locationId, it.id, date, rv.fraccion, who.gerenteId || null, toSql(at), ronda);
           saved++; continue;                                       // thrown out: the item is still not ready
         }
       }
-      db.prepare(`INSERT INTO prep_marks (location_id, item_id, business_date, done, gerente_id, tablet_id, client_uid, marked_at, device_ts, offline)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(locationId, it.id, date, m.done || rv ? 1 : 0, who.gerenteId || null, who.tabletId || null,
-        rv ? `${uid}:m` : uid, toSql(at), devTs, offline);
+      db.prepare(`INSERT INTO prep_marks (location_id, item_id, business_date, done, gerente_id, tablet_id, client_uid, marked_at, device_ts, offline, ronda)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(locationId, it.id, date, m.done || rv ? 1 : 0, who.gerenteId || null, who.tabletId || null,
+        rv ? `${uid}:m` : uid, toSql(at), devTs, offline, ronda);
       saved++;
     }
   });
@@ -190,7 +223,7 @@ function history({ locationIds, from, to, itemId = null, grupo = null, limit = 2
   if (itemId) { extra += ' AND m.item_id = ?'; args.push(itemId); }
   if (grupo) { extra += ' AND i.grupo = ?'; args.push(grupo); }
   return db.prepare(
-    `SELECT m.id, m.business_date, m.marked_at, m.done, m.offline, i.nombre item, i.grupo, l.name sucursal, m.location_id,
+    `SELECT m.id, m.business_date, COALESCE(m.ronda, 1) ronda, m.marked_at, m.done, m.offline, i.nombre item, i.grupo, l.name sucursal, m.location_id,
             COALESCE(g.name, '—') quien, r.sabor, r.olfato, r.textura, r.apariencia
        FROM prep_marks m JOIN prep_items i ON i.id = m.item_id JOIN locations l ON l.id = m.location_id
        LEFT JOIN gerentes g ON g.id = m.gerente_id
@@ -204,7 +237,7 @@ const ASPECTO_LABEL = { sabor: 'Sabor', olfato: 'Olfato', textura: 'Textura', ap
 function merma({ locationIds, from, to }) {
   if (!locationIds.length) return { rows: [], porItem: [], porAspecto: {} };
   const rows = db.prepare(
-    `SELECT w.id, w.business_date, w.thrown_at, w.fraccion, i.nombre item, i.grupo, l.name sucursal, w.location_id,
+    `SELECT w.id, w.business_date, COALESCE(w.ronda, 1) ronda, w.thrown_at, w.fraccion, i.nombre item, i.grupo, l.name sucursal, w.location_id,
             COALESCE(g.name, '—') quien, r.sabor, r.olfato, r.textura, r.apariencia, r.offline
        FROM prep_waste w JOIN prep_reviews r ON r.id = w.review_id JOIN prep_items i ON i.id = w.item_id
        JOIN locations l ON l.id = w.location_id LEFT JOIN gerentes g ON g.id = w.gerente_id
@@ -239,4 +272,4 @@ function saveItem(id, b) {
   return db.prepare('SELECT * FROM prep_items WHERE id = ?').get(cur.id);
 }
 
-module.exports = { ASPECTOS, FRACCIONES, checkReview, merma, GRUPOS, DEFAULT_CUTOFF, seedIfEmpty, items, cutoffs, saveCutoffs, cutoffMs, board, saveMarks, history, saveItem, businessDate, sqlMs };
+module.exports = { RONDAS_DEFAULT, rondas, saveRondas, rondaAt, ASPECTOS, FRACCIONES, checkReview, merma, GRUPOS, DEFAULT_CUTOFF, seedIfEmpty, items, cutoffs, saveCutoffs, cutoffMs, board, saveMarks, history, saveItem, businessDate, sqlMs };

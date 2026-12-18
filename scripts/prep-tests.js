@@ -68,7 +68,7 @@ const q1 = (sql, ...a) => db.prepare(sql).get(...a);
   const G = { 'X-Gerente': (await tab('POST', '/g/pin', { pin: '1234' })).json.token };
   let r = await tab('GET', '/g/prep', null, G);
   chk('board: 0 of 36', [36, 0], [r.json.total, r.json.listos]);
-  chk('default cutoff 12:00', '12:00', r.json.items[0].limite);
+  chk('3 rondas by default: 12:00, 16:00, 19:00', ['12:00', '16:00', '19:00'], r.json.rondas.map(x => x.hasta));
   const pollo = all.find(i => i.nombre === 'Pollo güero').id, frijol = all.find(i => i.nombre === 'Frijol Negro').id,
     crema = all.find(i => i.nombre === 'Crema').id;
 
@@ -95,30 +95,43 @@ const q1 = (sql, ...a) => db.prepare(sql).get(...a);
   chk('a future date is ignored', 0, (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'f', item_id: pollo, done: true, date: addDays(date, 2) }] }, G)).json.saved);
   chk('a 3-day-old date is ignored', 0, (await tab('POST', '/g/prep/marks', { marks: [{ client_uid: 'g', item_id: pollo, done: true, date: addDays(date, -3) }] }, G)).json.saved);
 
-  console.log('== cutoffs → late ==');
-  chk('bad time refused', 400, (await owner('PUT', '/prep/cutoffs', { location_id: MTY, grupos: { Bases: '25:00' } })).status);
-  chk('before 5 am refused', 400, (await owner('PUT', '/prep/cutoffs', { location_id: MTY, grupos: { Bases: '04:30' } })).status);
-  chk('other sucursal\'s owner check', 403, (await owner('PUT', '/prep/cutoffs', { location_id: 999, grupos: { Bases: '10:00' } })).status);
-  // Bases already due (05:00), Salsas none, everything else 23:59, Crema own time 05:00 but it's done
-  const rest = Object.fromEntries(prep.GRUPOS.map(g => [g, '23:59']));
-  r = await owner('PUT', '/prep/cutoffs', { location_id: MTY, grupos: { ...rest, Bases: '05:00', Salsas: null }, items: { [pollo]: '05:00', [crema]: '05:00' } });
-  chk('saved', [200, '05:00', null, '05:00'], [r.status, r.json.grupos.Bases, r.json.grupos.Salsas, r.json.items[pollo]]);
+  console.log('== 3 rondas a day ==');
+  const put = horas => owner('PUT', '/prep/rondas', { location_id: MTY, horas });
+  chk('bad time refused', 400, (await put(['25:00', '16:00', '19:00'])).status);
+  chk('before 5 am refused', 400, (await put(['04:30', '16:00', '19:00'])).status);
+  chk('must go in order', 400, (await put(['12:00', '11:00', '19:00'])).status);
+  chk('other owner\'s sucursal refused', 403, (await owner('PUT', '/prep/rondas', { location_id: 999, horas: ['12:00', '16:00', '19:00'] })).status);
+  r = await put(['05:00', '05:01', '23:59']);
+  chk('saved', [200, ['05:00', '05:01', '23:59']], [r.status, r.json.map(x => x.hasta)]);
+  chk('TRC keeps the defaults', ['12:00', '16:00', '19:00'], prep.rondas(TRC).map(x => x.hasta));
+  const tt = () => new Date().toISOString();
+  await tab('POST', '/g/prep/marks', { device_now: tt(), marks: [
+    { client_uid: 'R1a', item_id: pollo, done: true, date, device_ts: tt(), ronda: 1, review: { sabor: 4, olfato: 4, textura: 4, apariencia: 4 } },
+    { client_uid: 'R3a', item_id: crema, done: true, date, device_ts: tt(), ronda: 3, review: { sabor: 3, olfato: 3, textura: 3, apariencia: 3 } }] }, G);
   const late = (await tab('GET', '/g/prep', null, G)).json;
-  const lateNames = late.items.filter(i => i.tarde).map(i => i.nombre);
-  const pastFive = Date.now() >= prep.cutoffMs(date, '05:00');
-  chk('all 4 Bases are late (Frijol was undone); done Pollo/Crema are not', pastFive ? ['Frijol Negro', 'Arroz Límon', 'Fideo Seco', 'Lechuga'] : [], lateNames);
-  chk('no cutoff → never late', false, late.items.filter(i => i.grupo === 'Salsas').some(i => i.tarde));
-  chk('TRC keeps its own defaults', '12:00', prep.cutoffs(TRC).grupos.Bases);
+  const pastFive = Date.now() >= prep.cutoffMs(date, '05:01');
+  const R = n => late.rondas[n - 1];
+  chk('current ronda = 3 (the others already closed)', pastFive ? 3 : late.current, late.current);
+  chk('ronda 1: pollo probado, everything else late', [true, pastFive ? 35 : 0], [R(1).items.find(i => i.id === pollo).done, R(1).atrasados]);
+  chk('each ronda is separate: pollo is NOT done in ronda 3, crema is', [false, true],
+    [R(3).items.find(i => i.id === pollo).done, R(3).items.find(i => i.id === crema).done]);
+  chk('ronda 3 (until 23:59) is not late yet', 0, R(3).atrasados);
+  chk('top-level items = current ronda (older screens)', R(late.current).listos, late.listos);
+  chk('ronda stored on the mark and the review', [1, 1],
+    [q1(`SELECT ronda r FROM prep_marks WHERE client_uid = 'R1a:m'`).r, q1(`SELECT ronda r FROM prep_reviews WHERE client_uid = 'R1a'`).r]);
+  await tab('POST', '/g/prep/marks', { device_now: tt(), marks: [{ client_uid: 'R0', item_id: frijol, done: true, date, device_ts: tt(), review: { sabor: 4, olfato: 4, textura: 4, apariencia: 4 } }] }, G);
+  chk('a tap without ronda lands in the ronda of its time', prep.rondaAt(MTY, date, Date.now()), q1(`SELECT ronda r FROM prep_marks WHERE client_uid = 'R0:m'`).r);
+  await put(['12:00', '16:00', '19:00']);
 
   console.log('== owner: status page, history ==');
   r = await owner('GET', '/prep/status?location=all');
   const mty = r.json.sucursales.find(s => s.id === MTY), trc = r.json.sucursales.find(s => s.id === TRC);
   chk('both sucursales', [2, 2, 0], [r.json.sucursales.length, mty.listos, trc.listos]);
-  chk('late count matches the tablet', late.atrasados, mty.atrasados);
+  chk('late count matches the tablet', (await tab('GET', '/g/prep', null, G)).json.atrasados, mty.atrasados);
   r = await owner('GET', `/prep/history?location=${MTY}`);
-  chk('history: every tap, newest first, with who', [4, 'Ana'], [r.json.rows.length, r.json.rows[0].quien]);
+  chk('history: every tap, newest first, with who', [7, 'Ana'], [r.json.rows.length, r.json.rows[0].quien]);
   chk('undo is in it', 1, r.json.rows.filter(x => !x.done).length);
-  chk('filter by group', 1, (await owner('GET', `/prep/history?location=${MTY}&grupo=Bases`)).json.rows.filter(x => x.done).length);
+  chk('filter by group', 2, (await owner('GET', `/prep/history?location=${MTY}&grupo=Bases`)).json.rows.filter(x => x.done).length);
   chk('TRC history empty', 0, (await owner('GET', `/prep/history?location=${TRC}`)).json.rows.length);
 
   console.log('== TRC tablet only sees TRC ==');
@@ -175,7 +188,7 @@ const q1 = (sql, ...a) => db.prepare(sql).get(...a);
   r = await mgr('GET', '/prep/status?location=all');
   chk('SOTA status: only MTY', [MTY], r.json.sucursales.map(x => x.id));
   chk('SOTA history TRC refused (empty)', 0, (await mgr('GET', `/prep/history?location=${TRC}`)).json.rows.length);
-  chk('SOTA cutoffs TRC refused', 403, (await mgr('PUT', '/prep/cutoffs', { location_id: TRC, grupos: { Bases: '10:00' } })).status);
+  chk('SOTA rondas TRC refused', 403, (await mgr('PUT', '/prep/rondas', { location_id: TRC, horas: ['12:00', '16:00', '19:00'] })).status);
   chk('SOTA merma MTY ok', 200, (await mgr('GET', `/prep/merma?location=${MTY}`)).status);
   chk('Inventario niveles MTY ok, TRC refused', [200, 403],
     [(await mgr('GET', `/inventario/niveles?location=${MTY}`)).status, (await mgr('GET', `/inventario/niveles?location=${TRC}`)).status]);
